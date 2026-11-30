@@ -1509,6 +1509,63 @@ describe("App", () => {
     expect(invokeMock).toHaveBeenCalledWith("list_agent_sessions", { archived: false });
   });
 
+  it("shows task-linked idle sessions in attention but ignores ordinary idle sessions", async () => {
+    const sessions = [
+      {
+        id: "task-session",
+        project: "demo",
+        projectId: "project-1",
+        taskId: "task-1",
+        task: "Finish the requested change",
+        branch: "agent/task-1",
+        provider: "copilot",
+        status: "idle",
+        step: "Ready for your message",
+        elapsed: "2026-11-30 10:00:00",
+        tokens: "1.2k",
+        permissionMode: "Plan",
+        managed: true,
+        lastEvent: "Working",
+        archived: false,
+        statusReason: "",
+        updatedAt: "2026-11-30 10:00:00",
+      },
+      {
+        id: "chat-session",
+        project: "demo",
+        projectId: "project-1",
+        task: "Discuss a general question",
+        branch: "main",
+        provider: "copilot",
+        status: "idle",
+        step: "Ready for your message",
+        elapsed: "2026-11-30 09:00:00",
+        tokens: "0.5k",
+        permissionMode: "Plan",
+        managed: true,
+        lastEvent: "Turn complete",
+        archived: false,
+        statusReason: "",
+        updatedAt: "2026-11-30 09:00:00",
+      },
+    ];
+    const defaultImplementation = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "list_agent_sessions") return sessions;
+      if (!defaultImplementation) throw new Error("Missing invoke mock implementation");
+      return defaultImplementation(command, args);
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /^Attention inbox/ }));
+
+    expect(await screen.findByRole("button", { name: /Agent finished its turn/ })).toBeTruthy();
+    expect(screen.getAllByText("Finish the requested change")).toHaveLength(2);
+    expect(screen.queryByText("Discuss a general question")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open session" }));
+    expect(await screen.findByRole("heading", { name: "Agent sessions" })).toBeTruthy();
+  });
+
   it("labels an in-progress project task ready for review when its agent has completed", async () => {
     const onTaskUpdated = vi.fn();
     invokeMock.mockImplementation(async (command) => {

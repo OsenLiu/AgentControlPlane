@@ -164,7 +164,7 @@ type PermissionRequest = {
   options: { optionId: string; name: string; kind: string }[];
 };
 
-type AttentionKind = "permission" | "failure";
+type AttentionKind = "permission" | "failure" | "task-turn";
 
 type AttentionItem = {
   id: string;
@@ -184,6 +184,7 @@ type AttentionItem = {
 const attentionFilters: Array<{ label: string; kind: AttentionKind | "all" }> = [
   { label: "All items", kind: "all" },
   { label: "Permissions", kind: "permission" },
+  { label: "Agent turns", kind: "task-turn" },
   { label: "Failures", kind: "failure" },
 ];
 
@@ -231,6 +232,22 @@ async function attentionItemsFromSessions(sessions: AgentSession[]): Promise<Att
         updatedAt: session.updatedAt,
         summary: session.statusReason || session.lastEvent || session.step,
         context: "The session is waiting, but its active permission request is unavailable. Open the session to inspect it.",
+      }];
+    }
+
+    if (session.status === "idle" && session.projectId && session.taskId) {
+      return [{
+        id: `${session.id}:task-turn`,
+        sessionId: session.id,
+        kind: "task-turn" as const,
+        priority: "Medium" as const,
+        title: "Agent finished its turn",
+        project: session.project,
+        branch: session.branch,
+        agent: session.provider,
+        updatedAt: session.updatedAt,
+        summary: session.task,
+        context: "The agent finished this turn and is ready for your response.",
       }];
     }
 
@@ -1500,7 +1517,7 @@ function AttentionInboxView({
         <div>
           <p className="eyebrow">WORKSPACE / REVIEW QUEUE</p>
           <h1>Attention inbox</h1>
-          <p className="subtitle">Review pending permissions and failed sessions that need your attention.</p>
+          <p className="subtitle">Review agent turns, pending permissions, and failed sessions that need your attention.</p>
         </div>
         <div className="attention-header-actions">
           <span className="attention-live-badge"><span /> Local session data</span>
@@ -1578,11 +1595,13 @@ function AttentionInboxView({
                 onClick={() => setSelectedId(item.id)}
               >
                 <span className={`attention-kind-icon kind-${item.kind}`} aria-hidden="true">
-                  {item.kind === "permission" ? "⌘" : item.kind === "failure" ? "!" : "✓"}
+                  {item.kind === "permission" ? "⌘" : item.kind === "failure" ? "!" : "◷"}
                 </span>
                 <span className="attention-item-copy">
                   <span className="attention-item-label">
-                    <span className={`attention-kind-label kind-label-${item.kind}`}>{item.kind}</span>
+                    <span className={`attention-kind-label kind-label-${item.kind}`}>
+                      {item.kind === "task-turn" ? "Task turn" : item.kind}
+                    </span>
                     <span className={`priority-label priority-${item.priority.toLowerCase()}`}>{item.priority}</span>
                   </span>
                   <strong>{item.title}</strong>
@@ -1602,7 +1621,7 @@ function AttentionInboxView({
                   <>
                     <span>✓</span>
                     <strong>You’re all caught up</strong>
-                    <p>Pending permissions and failed sessions will appear here.</p>
+                    <p>Finished task turns, pending permissions, and failed sessions will appear here.</p>
                   </>
                 ) : (
                   <>
@@ -1619,17 +1638,25 @@ function AttentionInboxView({
           {selectedItem ? (
             <article className="attention-detail">
               <div className="attention-detail-top">
-                <span className={`attention-kind-label kind-label-${selectedItem.kind}`}>{selectedItem.kind}</span>
+                <span className={`attention-kind-label kind-label-${selectedItem.kind}`}>
+                  {selectedItem.kind === "task-turn" ? "Task turn" : selectedItem.kind}
+                </span>
                 <span className="attention-priority-note">{selectedItem.priority} priority</span>
               </div>
               <h3>{selectedItem.title}</h3>
               <p className="attention-detail-summary">{selectedItem.summary}</p>
               <div className="attention-context">
                 <span className={`attention-kind-icon kind-${selectedItem.kind}`} aria-hidden="true">
-                  {selectedItem.kind === "permission" ? "⌘" : "!"}
+                  {selectedItem.kind === "permission" ? "⌘" : selectedItem.kind === "failure" ? "!" : "◷"}
                 </span>
                 <div>
-                  <span>{selectedItem.kind === "permission" ? "Permission requested" : selectedItem.kind === "failure" ? "Session needs attention" : "Completed session"}</span>
+                  <span>
+                    {selectedItem.kind === "permission"
+                      ? "Permission requested"
+                      : selectedItem.kind === "failure"
+                        ? "Session needs attention"
+                        : "Agent turn finished"}
+                  </span>
                   <p>{selectedItem.context}</p>
                 </div>
               </div>
@@ -3142,10 +3169,12 @@ function App() {
             <div className="inbox-card">
               {attentionLoading && attentionItems.length === 0 && <div className="empty-card">Loading attention items…</div>}
               {!attentionLoading && attentionError && attentionItems.length === 0 && <div className="empty-card">{attentionError}</div>}
-              {!attentionLoading && !attentionError && attentionItems.length === 0 && <div className="empty-card">You’re all caught up. New permissions and failed sessions will appear here.</div>}
+              {!attentionLoading && !attentionError && attentionItems.length === 0 && <div className="empty-card">You’re all caught up. Finished task turns, new permissions, and failed sessions will appear here.</div>}
               {attentionItems.slice(0, 4).map((item) => (
                 <button className="inbox-item" key={item.id} onClick={() => setActiveNav("Attention inbox")}>
-                  <span className={`inbox-icon ${item.kind === "failure" ? "failure" : "high"}`}>{item.kind === "permission" ? "⌘" : "!"}</span>
+                  <span className={`inbox-icon ${item.kind === "failure" ? "failure" : item.kind === "task-turn" ? "task-turn" : "high"}`}>
+                    {item.kind === "permission" ? "⌘" : item.kind === "task-turn" ? "◷" : "!"}
+                  </span>
                   <div><strong title={item.title}>{item.title}</strong><span>{item.project} · {providerLabel(item.agent)}</span></div>
                   <time>{formatLocalTimestamp(item.updatedAt)}</time>
                 </button>

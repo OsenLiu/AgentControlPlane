@@ -27,6 +27,16 @@ use std::{
 };
 use tauri::Emitter;
 
+const TASK_COMPLETION_PROTOCOL: &str = "# Task completion protocol\nEnd your response with one fenced apt-status JSON block. Use state `working` with a brief note when unfinished, `question` when you need a human decision, `blocked` when you cannot proceed, or `complete` when the task is done. A `complete` report must include `gatePassed: true` and a brief `gateSummary` only after all available relevant checks pass. Example: ```apt-status\n{\"state\":\"complete\",\"note\":\"Implemented and verified the task\",\"gatePassed\":true,\"gateSummary\":\"Tests passed\"}\n``` Do not report complete when checks fail or were not run.";
+
+fn prompt_with_task_completion_protocol(prompt: &str, task_linked: bool) -> String {
+    if task_linked && !prompt.contains(TASK_COMPLETION_PROTOCOL) {
+        format!("{prompt}\n\n{TASK_COMPLETION_PROTOCOL}")
+    } else {
+        prompt.to_owned()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AcpProvider {
     Copilot,
@@ -1172,7 +1182,7 @@ pub(crate) fn send_acp_session_message(
         .lock()
         .map_err(|_| format!("{short_name} permission state is unavailable."))?
         .is_empty();
-    let assistant_message_id = {
+    let (assistant_message_id, task_linked) = {
         let connection = database
             .lock()
             .map_err(|_| "Agent session database is unavailable.".to_owned())?;
@@ -1184,7 +1194,8 @@ pub(crate) fn send_acp_session_message(
             )
             .map_err(|error| format!("Unable to find managed agent session: {error}"))?;
         validate_session_message_status(&status, is_initial_prompt, has_pending_permission)?;
-        if let Some((steps_used, step_budget)) = project_task_step_usage(&connection, session_id)?
+        let task_linked = project_task_step_usage(&connection, session_id)?;
+        if let Some((steps_used, step_budget)) = task_linked
             && steps_used >= step_budget
         {
             return Err(format!(
@@ -1203,8 +1214,9 @@ pub(crate) fn send_acp_session_message(
                 params![session_id, message],
             )
             .map_err(|error| format!("Unable to update agent session: {error}"))?;
-        assistant_message_id
+        (assistant_message_id, task_linked.is_some())
     };
+    let prompt = prompt_with_task_completion_protocol(message, task_linked);
     *control
         .assistant_message_id
         .lock()
@@ -1228,7 +1240,7 @@ pub(crate) fn send_acp_session_message(
         "session/prompt",
         serde_json::json!({
             "sessionId": external_session_id,
-            "prompt": [{ "type": "text", "text": message }]
+            "prompt": [{ "type": "text", "text": prompt }]
         }),
     );
     *control
@@ -1436,9 +1448,8 @@ pub(crate) fn start_acp_session_blocking(
         );
     }
     if task_id.is_some() && resume_session_id.is_none() {
-        task.push_str(
-            "\n\n# Task completion protocol\nEnd your response with one fenced apt-status JSON block. Use state `working` with a brief note when unfinished, `question` when you need a human decision, `blocked` when you cannot proceed, or `complete` when the task is done. A `complete` report must include `gatePassed: true` and a brief `gateSummary` only after all available relevant checks pass. Example: ```apt-status\n{\"state\":\"complete\",\"note\":\"Implemented and verified the task\",\"gatePassed\":true,\"gateSummary\":\"Tests passed\"}\n``` Do not report complete when checks fail or were not run.",
-        );
+        task.push_str("\n\n");
+        task.push_str(TASK_COMPLETION_PROTOCOL);
     }
 
     provider.check_cli()?;
@@ -2019,6 +2030,37 @@ pub(crate) fn run_antigravity_draft_prompt(prompt: &str) -> Result<String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_prompt_appends_protocol_only_when_linked_and_missing() {
+        let task_prompt = prompt_with_task_completion_protocol("Continue the task.", true);
+        assert_eq!(
+            task_prompt,
+            format!("Continue the task.\n\n{TASK_COMPLETION_PROTOCOL}")
+        );
+        assert_eq!(
+            prompt_with_task_completion_protocol(
+                "# Task completion protocol\nPlease follow it.",
+                true
+            ),
+            format!("# Task completion protocol\nPlease follow it.\n\n{TASK_COMPLETION_PROTOCOL}")
+        );
+
+        assert_eq!(
+            prompt_with_task_completion_protocol("Continue the chat.", false),
+            "Continue the chat."
+        );
+
+        let initial_prompt = format!("Initial task\n\n{TASK_COMPLETION_PROTOCOL}");
+        assert_eq!(
+            prompt_with_task_completion_protocol(&initial_prompt, true),
+            initial_prompt
+        );
+        assert_eq!(
+            initial_prompt.matches("# Task completion protocol").count(),
+            1
+        );
+    }
 
     #[test]
     fn antigravity_thought_and_metadata_updates_do_not_spam_activity_or_observations() {
