@@ -1984,10 +1984,39 @@ fn github_repository(remote: &str) -> Option<String> {
     Some(format!("{owner}/{repository}"))
 }
 
+#[cfg(target_os = "macos")]
+fn github_cli_token_output(
+    command: &mut Command,
+    fallback_directories: &[&Path],
+) -> std::io::Result<std::process::Output> {
+    let not_found = match command.output() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => error,
+        result => return result,
+    };
+    for directory in fallback_directories {
+        match Command::new(directory.join("gh"))
+            .args(["auth", "token"])
+            .output()
+        {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            result => return result,
+        }
+    }
+    Err(not_found)
+}
+
 fn github_cli_token() -> Result<String, String> {
     let mut cmd = Command::new("gh");
     hide_console_window(&mut cmd);
-    let output = cmd.args(["auth", "token"]).output().map_err(|error| {
+    cmd.args(["auth", "token"]);
+    #[cfg(target_os = "macos")]
+    let output = github_cli_token_output(
+        &mut cmd,
+        &[Path::new("/opt/homebrew/bin"), Path::new("/usr/local/bin")],
+    );
+    #[cfg(not(target_os = "macos"))]
+    let output = cmd.output();
+    let output = output.map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             "GitHub CLI was not found. Install `gh` or choose a personal access token.".to_owned()
         } else {
@@ -2424,6 +2453,57 @@ pub(crate) fn close_project_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn github_cli_uses_path_before_homebrew_and_falls_back_when_missing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = env::temp_dir().join(new_id("github-cli-test"));
+        let path_dir = root.join("path");
+        let brew_dir = root.join("homebrew");
+        let empty_dir = root.join("empty");
+        for directory in [&path_dir, &brew_dir, &empty_dir] {
+            fs::create_dir_all(directory).expect("create CLI fixture directory");
+        }
+        for (directory, token) in [(&path_dir, "path-token"), (&brew_dir, "brew-token")] {
+            let executable = directory.join("gh");
+            fs::write(
+                &executable,
+                format!("#!/bin/sh\n[ \"$1\" = auth ] && [ \"$2\" = token ] || exit 1\nprintf '%s\\n' {token}\n"),
+            )
+            .expect("write CLI fixture");
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o755))
+                .expect("make CLI fixture executable");
+        }
+
+        let run = |path: &Path, fallbacks: &[&Path]| {
+            let mut command = Command::new("gh");
+            command.env("PATH", path).args(["auth", "token"]);
+            github_cli_token_output(&mut command, fallbacks)
+        };
+        let path_output = run(&path_dir, &[&brew_dir]).expect("run PATH CLI");
+        assert!(path_output.status.success());
+        assert_eq!(path_output.stdout, b"path-token\n");
+        let fallback_output = run(&empty_dir, &[&empty_dir, &brew_dir]).expect("run Homebrew CLI");
+        assert!(fallback_output.status.success());
+        assert_eq!(fallback_output.stdout, b"brew-token\n");
+        let error = run(&empty_dir, &[&empty_dir]).expect_err("missing CLI");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+
+        fs::write(path_dir.join("gh"), "#!/bin/sh\nexit 1\n").expect("write failing CLI");
+        let failed = run(&path_dir, &[&brew_dir]).expect("run unauthenticated PATH CLI");
+        assert!(
+            !failed.status.success(),
+            "must not fall back after CLI failure"
+        );
+        fs::set_permissions(path_dir.join("gh"), fs::Permissions::from_mode(0o644))
+            .expect("remove CLI execute permission");
+        let error = run(&path_dir, &[&brew_dir]).expect_err("non-executable PATH CLI");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+
+        fs::remove_dir_all(&root).expect("remove CLI fixtures");
+    }
 
     fn run_git_test_command(path: &Path, args: &[&str]) {
         let output = git_output(path, args).expect("run Git command");
