@@ -1408,7 +1408,7 @@ function AgentSessionsView({
               )}
               {filteredFullTranscriptByType.map((message, index) => (
                 <div
-                  className={`transcript-line ${message.role === "activity" ? "activity-line" : ""} ${index === filteredFullTranscriptByType.length - 1 ? "active-line" : ""}`}
+                  className={`transcript-line ${message.role === "activity" ? "transcript-activity-line" : ""} ${index === filteredFullTranscriptByType.length - 1 ? "active-line" : ""}`}
                   key={`full-${message.timestamp}-${message.eventType ?? message.role}-${index}`}
                 >
                   <time>{formatLocalTimestamp(message.timestamp)}</time>

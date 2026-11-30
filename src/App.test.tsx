@@ -2414,6 +2414,10 @@ describe("App", () => {
     expect(dialog.textContent).toContain("3 entries");
     expect(dialog.textContent).toContain("TOOL OUTPUT");
     expect(dialog.textContent).toContain("completed");
+    expect(screen.getByText("Tool result tool-1").closest(".transcript-line"))
+      .toHaveClass("transcript-activity-line");
+    expect(screen.getByText("Tool result tool-1").closest(".transcript-line"))
+      .not.toHaveClass("activity-line");
 
     const filterInput = screen.getByRole("textbox", { name: "Filter transcript messages" });
     fireEvent.change(filterInput, { target: { value: "Initial" } });
