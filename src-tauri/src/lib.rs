@@ -1896,6 +1896,60 @@ fn vscode_executables() -> Vec<PathBuf> {
     executables
 }
 
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim_prefix_str(path: &str) -> String {
+    if let Some(prefix) = path.get(..8) {
+        if prefix.eq_ignore_ascii_case(r"\\?\UNC\") {
+            return format!(r"\\{}", &path[8..]);
+        }
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == 2 || bytes[2] == b'\\')
+        {
+            return rest.to_owned();
+        }
+    }
+    path.to_owned()
+}
+
+fn vscode_workspace_argument(workspace: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = workspace.to_str() {
+            return PathBuf::from(strip_windows_verbatim_prefix_str(raw));
+        }
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let wide: Vec<u16> = workspace.as_os_str().encode_wide().collect();
+        let verbatim_prefix: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+        if wide.len() >= 8
+            && wide[..4] == verbatim_prefix
+            && wide[4..8]
+                .iter()
+                .zip([b'U', b'N', b'C', b'\\'])
+                .all(|(&unit, expected)| unit < 128 && (unit as u8).eq_ignore_ascii_case(&expected))
+        {
+            let mut normalized = Vec::with_capacity(wide.len() - 6);
+            normalized.extend_from_slice(&[b'\\' as u16, b'\\' as u16]);
+            normalized.extend_from_slice(&wide[8..]);
+            return PathBuf::from(std::ffi::OsString::from_wide(&normalized));
+        }
+        if wide.len() >= 6
+            && wide[..4] == verbatim_prefix
+            && wide[4] < 128
+            && (wide[4] as u8).is_ascii_alphabetic()
+            && wide[5] == b':' as u16
+            && (wide.len() == 6 || wide[6] == b'\\' as u16)
+        {
+            return PathBuf::from(std::ffi::OsString::from_wide(&wide[4..]));
+        }
+    }
+    workspace.to_path_buf()
+}
+
 fn launch_vscode(workspace: &Path, executables: Vec<PathBuf>) -> Result<(), String> {
     let workspace = workspace
         .canonicalize()
@@ -1903,6 +1957,7 @@ fn launch_vscode(workspace: &Path, executables: Vec<PathBuf>) -> Result<(), Stri
     if !workspace.is_dir() {
         return Err("The workspace path is not a directory.".to_owned());
     }
+    let workspace = vscode_workspace_argument(&workspace);
     for executable in executables {
         // cmd.exe itself can start even when the requested VS Code script is missing.
         #[cfg(windows)]
@@ -4085,6 +4140,82 @@ mod tests {
             .expect("not executable");
         let error = launch_vscode(&workspace, vec![executable.clone()]).unwrap_err();
         assert!(error.contains("VS Code failed to launch"), "{error}");
+        let error = launch_vscode(&executable, vec![]).unwrap_err();
+        assert!(error.contains("not a directory"), "{error}");
+        fs::remove_dir_all(&root).expect("remove VS Code test directory");
+    }
+
+    #[test]
+    fn windows_verbatim_prefix_is_stripped_for_vscode_paths() {
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\?\C:\project\AgentControlPlane"),
+            r"C:\project\AgentControlPlane"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\?\c:\project\Agent Control Plane"),
+            r"c:\project\Agent Control Plane"
+        );
+        assert_eq!(strip_windows_verbatim_prefix_str(r"\\?\C:\專"), r"C:\專");
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\?\UNC\server\share\AgentControlPlane"),
+            r"\\server\share\AgentControlPlane"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\?\unc\server\share\repo"),
+            r"\\server\share\repo"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"C:\project\AgentControlPlane"),
+            r"C:\project\AgentControlPlane"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(
+                r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\repo"
+            ),
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\repo"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vscode_launch_strips_windows_verbatim_prefix_and_checks_exit_status() {
+        let root = std::env::temp_dir().join(format!("vscode-{}", copilot_session_id()));
+        let workspace = root.join("worktree with spaces");
+        fs::create_dir_all(&workspace).expect("workspace");
+        let executable = root.join("code.cmd");
+        fs::write(
+            &executable,
+            "@echo off\r\n(\r\necho %~1\r\necho %~2\r\n) > \"%~dp0args\"\r\n",
+        )
+        .expect("fake VS Code CLI");
+
+        launch_vscode(&workspace, vec![executable.clone()]).expect("successful launch");
+        let args = fs::read_to_string(root.join("args")).expect("arguments");
+        let lines: Vec<&str> = args.lines().collect();
+        let canonical = workspace.canonicalize().expect("canonical workspace");
+        let expected = canonical
+            .to_str()
+            .expect("utf-8 canonical workspace")
+            .strip_prefix(r"\\?\")
+            .expect("Windows canonicalize returns verbatim prefix");
+
+        assert_eq!(lines, vec!["--new-window", expected]);
+        assert!(
+            !lines[1].starts_with(r"\\?\"),
+            "unexpected prefix: {}",
+            lines[1]
+        );
+
+        fs::write(
+            &executable,
+            "@echo off\r\necho test launch failure 1>&2\r\nexit /b 7\r\n",
+        )
+        .expect("failing VS Code CLI");
+        let error = launch_vscode(&workspace, vec![executable.clone()]).unwrap_err();
+        assert!(error.contains("VS Code failed to launch"), "{error}");
+        assert!(error.contains("test launch failure"), "{error}");
+        assert!(error.contains('7'), "{error}");
+
         let error = launch_vscode(&executable, vec![]).unwrap_err();
         assert!(error.contains("not a directory"), "{error}");
         fs::remove_dir_all(&root).expect("remove VS Code test directory");
