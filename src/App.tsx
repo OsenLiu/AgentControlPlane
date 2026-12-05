@@ -14,6 +14,14 @@ import {
   ProjectTasksTab,
   ProjectTerminalsTab,
 } from "./project/ProjectFeatureTabs";
+import {
+  isActiveSessionStatus,
+  LoadingSpinnerIcon,
+  SESSION_STATUS_LABELS,
+  SessionStatus,
+  SessionStatusBadge,
+  SessionStatusIcon,
+} from "./SessionStatusIcon";
 import { SlashCommand, SlashCommandMenu, useSlashCommandAutocomplete } from "./SlashCommandMenu";
 import "./App.css";
 
@@ -96,7 +104,6 @@ type AgentProvider = "copilot" | "claudeCode" | "antigravity";
 
 type SettingsForm = Settings & { githubToken: string; jiraToken: string };
 
-type SessionStatus = "starting" | "running" | "waiting" | "idle" | "paused" | "completed" | "failed" | "orphaned" | "unknown";
 type NotificationStatus = "unknown" | "available" | "blocked";
 type NotificationEvent = {
   category: "attention" | "taskResult";
@@ -631,26 +638,6 @@ function SettingsView({
   );
 }
 
-function SessionStatusBadge({ status }: { status: SessionStatus }) {
-  const labels: Record<SessionStatus, string> = {
-    starting: "Starting",
-    running: "Running",
-    waiting: "Waiting for you",
-    idle: "Ready",
-    paused: "Paused",
-    completed: "Completed",
-    failed: "Failed",
-    orphaned: "Orphaned",
-    unknown: "Unknown",
-  };
-  return (
-    <span className={`session-status session-status-${status}`}>
-      <span className="session-status-dot" aria-hidden="true" />
-      {labels[status]}
-    </span>
-  );
-}
-
 function AgentSessionsView({
   settings,
   transcriptFontSize,
@@ -1142,6 +1129,7 @@ function AgentSessionsView({
         <div className="session-header-actions"><span className="connection-pill"><span /> Supervisor online</span><button className="secondary-button" onClick={() => setArchivedView(!archivedView)}>{archivedView ? "Active sessions" : "Archived sessions"}</button><button className="secondary-button" onClick={() => void refreshSessions()} disabled={refreshing}><span className="refresh-glyph">↻</span> {refreshing ? "Refreshing…" : "Refresh"}</button></div>
       </header>
       <div className="empty-sessions-state">
+        {loading && <LoadingSpinnerIcon size="md" className="empty-sessions-spinner" />}
         <h2>{loading ? "Loading agent sessions…" : "No agent sessions yet"}</h2>
         <p>{loadError || "Start an agent session here to create a locally managed conversation."}</p>
         {!loading && projects.length > 0 && <form className="session-launch-card" onSubmit={startSession}>
@@ -1211,7 +1199,7 @@ function AgentSessionsView({
         <div className="panel-heading"><div><h2>Connected sessions</h2><span>{visibleSessions.length} of {sessions.length} sessions</span></div><button className="icon-button" aria-label="Session list options">•••</button></div>
           <div className="session-list">
             {visibleSessions.map((session) => (
-              <button className={`session-list-item ${selectedSession.id === session.id ? "selected" : ""}`} key={session.id} onClick={() => setSelectedId(session.id)}>
+              <button className={`session-list-item session-list-item-${session.status} ${selectedSession.id === session.id ? "selected" : ""}`} key={session.id} onClick={() => setSelectedId(session.id)}>
                 <div className={`session-avatar avatar-${session.status}`}>{session.project.charAt(0)}</div>
                 <div className="session-list-copy">
                   <div className="session-list-title"><strong>{session.task}</strong>{session.managed && <span className="managed-tag">MANAGED</span>}</div>
@@ -2913,6 +2901,7 @@ function App() {
 
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
   const urgentAttentionCount = attentionItems.filter((item) => item.priority === "High").length;
+  const hasActiveActivity = activitySessions.some((session) => isActiveSessionStatus(session.status));
   const completedPipelineRuns = dashboardPipelineRuns
     .filter((run) => run.status === "completed" && ["success", "failure", "timed_out", "startup_failure"].includes(run.conclusion ?? ""))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -3182,20 +3171,49 @@ function App() {
             </div>
           </section>
           <section className="section-block activity-section">
-            <div className="section-header"><div><h2>Live activity</h2><span className="section-caption live-caption"><span /> {activitySessions.some((session) => ["starting", "running", "waiting"].includes(session.status)) ? "Streaming now" : "Recent activity"}</span></div><button className="text-button" type="button" onClick={() => { setSessionToOpen(""); setActiveNav("Agent sessions"); }}>View transcript <span>→</span></button></div>
+            <div className="section-header">
+              <div>
+                <h2>Live activity</h2>
+                <span className={`section-caption live-caption ${activityLoading ? "is-loading" : hasActiveActivity ? "is-streaming" : "is-idle"}`}>
+                  {activityLoading ? (
+                    <LoadingSpinnerIcon size="xs" className="live-caption-spinner" />
+                  ) : (
+                    <span className="live-caption-dot" aria-hidden="true" />
+                  )}
+                  {activityLoading && activitySessions.length === 0
+                    ? "Loading activity…"
+                    : hasActiveActivity
+                      ? "Streaming now"
+                      : "Recent activity"}
+                </span>
+              </div>
+              <button className="text-button" type="button" onClick={() => { setSessionToOpen(""); setActiveNav("Agent sessions"); }}>View transcript <span>→</span></button>
+            </div>
             <div className="activity-card">
-              {activityLoading && activitySessions.length === 0 && <div className="empty-card">Loading recent activity…</div>}
+              {activityLoading && activitySessions.length === 0 && (
+                <div className="empty-card activity-loading-state" role="status">
+                  <LoadingSpinnerIcon size="md" className="activity-loading-spinner" />
+                  <span>Loading recent activity…</span>
+                </div>
+              )}
               {!activityLoading && activitySessions.length === 0 && !activityError && <div className="empty-card">Session activity will appear here when an agent session starts.</div>}
               {!activityLoading && activitySessions.length === 0 && activityError && <div className="empty-card" role="status">{activityError}</div>}
               {activitySessions.slice(0, 5).map((session) => (
-                <button className="activity-item" key={session.id} type="button" onClick={() => openAttentionSession(session.id)}>
-                  <span className={`activity-line ${session.status === "completed" ? "green-line" : session.status === "failed" ? "red-line" : session.status === "running" || session.status === "starting" ? "blue-line" : "purple-line"}`} aria-hidden="true" />
-                  <div>
+                <button className={`activity-item activity-item-${session.status}`} key={session.id} type="button" onClick={() => openAttentionSession(session.id)}>
+                  <span className={`activity-status-tile activity-status-tile-${session.status}`} aria-hidden="true">
+                    <SessionStatusIcon status={session.status} size="md" />
+                  </span>
+                  <div className="activity-item-copy">
                     <strong title={stripTaskCompletionProtocol(session.task) || providerLabel(session.provider)}>{stripTaskCompletionProtocol(session.task) || providerLabel(session.provider)}</strong>
                     <span>{session.project} · {session.step || session.lastEvent || session.status}</span>
                     {session.lastEvent && session.lastEvent !== session.step && <span>{session.lastEvent}</span>}
                   </div>
-                  <time>{session.status} · {formatLocalTimestamp(session.updatedAt)}</time>
+                  <div className="activity-item-meta">
+                    <span className={`activity-status-pill session-status-${session.status}`} data-session-status={session.status}>
+                      {SESSION_STATUS_LABELS[session.status]}
+                    </span>
+                    <time>{formatLocalTimestamp(session.updatedAt)}</time>
+                  </div>
                 </button>
               ))}
               {activityError && activitySessions.length > 0 && <div className="empty-card" role="status">Live activity may be stale: {activityError}</div>}

@@ -368,6 +368,138 @@ describe("App", () => {
     expect(screen.getByText(/Writing regression test/)).toBeTruthy();
     expect(screen.getByText("Finish cleanup")).toBeTruthy();
     expect(screen.getByText("Task complete")).toBeTruthy();
+
+    const runningItem = activityCard.closest("button");
+    const completedItem = screen.getByText("Finish cleanup").closest("button");
+    expect(runningItem?.querySelector('[data-status-icon="running"]')).toHaveAttribute("data-animated", "true");
+    expect(runningItem?.querySelector('[data-session-status="running"]')?.textContent).toBe("Running");
+    expect(completedItem?.querySelector('[data-status-icon="completed"]')).toHaveAttribute("data-animated", "false");
+    expect(completedItem?.querySelector('[data-session-status="completed"]')?.textContent).toBe("Completed");
+  });
+
+  it("shows loading icons in dashboard live activity while sessions load", async () => {
+    let resolveSessions!: (value: Array<Record<string, unknown>>) => void;
+    const pendingSessions = new Promise<Array<Record<string, unknown>>>((resolve) => {
+      resolveSessions = resolve;
+    });
+    const defaultImplementation = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "list_agent_sessions") return pendingSessions;
+      if (!defaultImplementation) throw new Error("Missing invoke mock implementation");
+      return defaultImplementation(command, args);
+    });
+
+    render(<App />);
+
+    const activitySection = (await screen.findByRole("heading", { name: "Live activity" })).closest("section");
+    expect(activitySection).toBeTruthy();
+    expect(activitySection?.querySelector(".live-caption-spinner[data-loading-icon='true']")).toBeTruthy();
+    expect(activitySection?.querySelector(".activity-loading-spinner[data-loading-icon='true']")).toBeTruthy();
+    expect(within(activitySection!).getByText("Loading recent activity…")).toBeTruthy();
+
+    resolveSessions([
+      {
+        id: "starting-session",
+        project: "website",
+        task: "Boot agent worker",
+        branch: "main",
+        provider: "copilot",
+        status: "starting",
+        step: "Launching runtime",
+        elapsed: "2026-11-12 10:00:00",
+        tokens: "0",
+        permissionMode: "Plan",
+        managed: true,
+        lastEvent: "Connecting",
+        archived: false,
+        statusReason: "",
+        updatedAt: "2026-11-12 10:02:00",
+      },
+    ]);
+
+    expect(await screen.findByText("Boot agent worker")).toBeTruthy();
+    expect(activitySection?.querySelector(".activity-loading-spinner")).toBeNull();
+    expect(within(activitySection!).getByText("Streaming now")).toBeTruthy();
+    expect(activitySection?.querySelector('[data-status-icon="starting"]')).toHaveAttribute("data-animated", "true");
+  });
+
+  it("renders redesigned animated status icons across live activity and agent session list", async () => {
+    const allStatusSessions = [
+      { id: "s-starting", status: "starting", task: "Booting task", label: "Starting", animated: "true" },
+      { id: "s-running", status: "running", task: "Running task", label: "Running", animated: "true" },
+      { id: "s-waiting", status: "waiting", task: "Waiting task", label: "Waiting for you", animated: "true" },
+      { id: "s-idle", status: "idle", task: "Ready task", label: "Ready", animated: "true" },
+      { id: "s-paused", status: "paused", task: "Paused task", label: "Paused", animated: "false" },
+      { id: "s-completed", status: "completed", task: "Completed task", label: "Completed", animated: "false" },
+      { id: "s-failed", status: "failed", task: "Failed task", label: "Failed", animated: "false" },
+      { id: "s-orphaned", status: "orphaned", task: "Orphaned task", label: "Orphaned", animated: "false" },
+      { id: "s-unknown", status: "unknown", task: "Unknown task", label: "Unknown", animated: "false" },
+    ].map((entry, index) => ({
+      id: entry.id,
+      externalSessionId: null,
+      project: "website",
+      task: entry.task,
+      branch: "main",
+      provider: "copilot",
+      status: entry.status,
+      step: entry.label,
+      elapsed: `2026-11-12 10:0${index}:00`,
+      tokens: "100",
+      permissionMode: "Plan",
+      managed: true,
+      lastEvent: entry.label,
+      archived: false,
+      statusReason: "",
+      updatedAt: `2026-11-12 10:0${index}:00`,
+    }));
+
+    const defaultImplementation = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "list_agent_sessions") return allStatusSessions;
+      if (command === "get_pending_session_permission") return null;
+      if (command === "get_session_transcript") return [];
+      if (!defaultImplementation) throw new Error("Missing invoke mock implementation");
+      return defaultImplementation(command, args);
+    });
+
+    render(<App />);
+
+    // Dashboard live activity shows the first 5 sessions with animated status icons
+    expect(await screen.findByText("Booting task")).toBeTruthy();
+    const activitySection = screen.getByRole("heading", { name: "Live activity" }).closest("section");
+    expect(activitySection?.querySelector('[data-status-icon="starting"]')).toHaveAttribute("data-animated", "true");
+    expect(activitySection?.querySelector('[data-status-icon="running"]')).toHaveAttribute("data-animated", "true");
+    expect(activitySection?.querySelector('[data-status-icon="waiting"]')).toHaveAttribute("data-animated", "true");
+    expect(activitySection?.querySelector('[data-status-icon="idle"]')).toHaveAttribute("data-animated", "true");
+    expect(activitySection?.querySelector('[data-status-icon="paused"]')).toHaveAttribute("data-animated", "false");
+
+    // Navigate to Agent sessions and verify every status icon in the session list
+    fireEvent.click(screen.getByRole("button", { name: "Agent sessions" }));
+    const sessionListPanel = await screen.findByRole("region", { name: "Agent session list" });
+    await waitFor(() => {
+      expect(within(sessionListPanel).getByText("Unknown task")).toBeTruthy();
+    });
+
+    const expectedStatuses = [
+      ["starting", "Starting", "true"],
+      ["running", "Running", "true"],
+      ["waiting", "Waiting for you", "true"],
+      ["idle", "Ready", "true"],
+      ["paused", "Paused", "false"],
+      ["completed", "Completed", "false"],
+      ["failed", "Failed", "false"],
+      ["orphaned", "Orphaned", "false"],
+      ["unknown", "Unknown", "false"],
+    ] as const;
+
+    for (const [status, label, animated] of expectedStatuses) {
+      const badge = sessionListPanel.querySelector(`[data-session-status="${status}"]`);
+      expect(badge, `Missing badge for ${status}`).toBeTruthy();
+      expect(badge?.textContent).toBe(label);
+      const icon = badge?.querySelector(`[data-status-icon="${status}"]`);
+      expect(icon, `Missing icon for ${status}`).toBeTruthy();
+      expect(icon).toHaveAttribute("data-animated", animated);
+    }
   });
 
   it("hides Gemini CLI from the agent provider settings", async () => {
