@@ -473,9 +473,49 @@ pub(crate) fn acp_request(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    acp_request_with_options(
+        provider,
+        control,
+        method,
+        params,
+        Duration::from_secs(600),
+        false,
+        Duration::from_secs(600),
+    )
+}
+
+pub(crate) fn acp_prompt_request(
+    provider: AcpProvider,
+    control: &SessionControl,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    acp_request_with_options(
+        provider,
+        control,
+        method,
+        params,
+        Duration::from_secs(600),
+        true,
+        Duration::from_secs(2),
+    )
+}
+
+fn acp_request_with_options(
+    provider: AcpProvider,
+    control: &SessionControl,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+    reset_on_activity: bool,
+    poll_interval: Duration,
+) -> Result<Value, String> {
     let short_name = provider.short_name();
     let id = control.next_request_id.fetch_add(1, Ordering::Relaxed);
     let (response_tx, response_rx) = mpsc::channel();
+    if let Ok(mut last_activity) = control.last_activity.lock() {
+        *last_activity = std::time::Instant::now();
+    }
     control
         .pending
         .lock()
@@ -496,13 +536,57 @@ pub(crate) fn acp_request(
         }
         return Err(error);
     }
-    let response = match response_rx.recv_timeout(Duration::from_secs(600)) {
-        Ok(response) => response,
-        Err(_) => {
-            if let Ok(mut pending) = control.pending.lock() {
-                pending.remove(&id);
+    let response = if !reset_on_activity {
+        match response_rx.recv_timeout(timeout) {
+            Ok(response) => response,
+            Err(_) => {
+                if let Ok(mut pending) = control.pending.lock() {
+                    pending.remove(&id);
+                }
+                return Err(format!("{short_name} did not respond to {method} in time."));
             }
-            return Err(format!("{short_name} did not respond to {method} in time."));
+        }
+    } else {
+        loop {
+            match response_rx.recv_timeout(poll_interval) {
+                Ok(response) => break response,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Ok(mut pending) = control.pending.lock() {
+                        pending.remove(&id);
+                    }
+                    return Err(format!("{short_name} exited before responding to {method}."));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if control.stop_requested.load(Ordering::Relaxed) {
+                        if let Ok(mut pending) = control.pending.lock() {
+                            pending.remove(&id);
+                        }
+                        return Err(format!("{short_name} session was stopped."));
+                    }
+                    let permission_pending = control
+                        .permission_requests
+                        .lock()
+                        .ok()
+                        .is_some_and(|requests| !requests.is_empty());
+                    if permission_pending {
+                        if let Ok(mut last_activity) = control.last_activity.lock() {
+                            *last_activity = std::time::Instant::now();
+                        }
+                        continue;
+                    }
+                    let elapsed = control
+                        .last_activity
+                        .lock()
+                        .map(|ts| ts.elapsed())
+                        .unwrap_or(timeout);
+                    if elapsed >= timeout {
+                        if let Ok(mut pending) = control.pending.lock() {
+                            pending.remove(&id);
+                        }
+                        return Err(format!("{short_name} did not respond to {method} in time."));
+                    }
+                }
+            }
         }
     };
     if let Some(error) = response.get("error") {
@@ -734,6 +818,7 @@ fn spawn_acp_process(
         replaying_history: Arc::new(AtomicBool::new(false)),
         child: child.clone(),
         assistant_message_id: Arc::new(Mutex::new(None)),
+        last_activity: Arc::new(Mutex::new(std::time::Instant::now())),
     };
 
     thread::spawn(move || {
@@ -816,14 +901,23 @@ fn spawn_acp_process(
                 continue;
             };
 
+            if let Ok(mut last_activity) = reader_control.last_activity.lock() {
+                *last_activity = std::time::Instant::now();
+            }
+
             if let Some(id) = message.get("id").and_then(Value::as_u64) {
                 if message.get("method").is_none() {
-                    if let Ok(mut pending) = reader_control.pending.lock() {
-                        if let Some(sender) = pending.remove(&id) {
-                            let _ = sender.send(message);
-                        }
+                    let sender = reader_control
+                        .pending
+                        .lock()
+                        .ok()
+                        .and_then(|mut pending| pending.remove(&id));
+                    if let Some(sender) = sender {
+                        let _ = sender.send(message);
+                        continue;
                     }
-                    continue;
+                    // Fall through when no pending waiter exists (e.g. after timeout) so a late
+                    // stopReason or error response still transitions the session out of running.
                 }
             }
 
@@ -1234,7 +1328,7 @@ pub(crate) fn send_acp_session_message(
             |row| row.get(0),
         )
         .map_err(|error| format!("Unable to read {short_name} protocol session ID: {error}"))?;
-    let result = acp_request(
+    let result = acp_prompt_request(
         provider,
         control,
         "session/prompt",
@@ -1261,6 +1355,10 @@ pub(crate) fn send_acp_session_message(
             Ok(())
         }
         Err(error) => {
+            control.stop_requested.store(true, Ordering::Relaxed);
+            if let Ok(mut process) = control.child.lock() {
+                let _ = terminate_agent_process(&mut process);
+            }
             update_session_status(
                 database,
                 session_id,
@@ -2273,5 +2371,107 @@ mod tests {
             }
         });
         assert_eq!(acp_available_commands_from_message(&non_command), None);
+    }
+
+    fn test_session_control() -> (SessionControl, mpsc::Receiver<String>) {
+        let (input, input_rx) = mpsc::channel::<String>();
+        #[cfg(windows)]
+        let child = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .expect("spawn dummy child");
+        #[cfg(not(windows))]
+        let child = std::process::Command::new("true")
+            .spawn()
+            .expect("spawn dummy child");
+        (
+            SessionControl {
+                provider: "antigravity".to_owned(),
+                input,
+                pending: Arc::new(Mutex::new(HashMap::new())),
+                permission_requests: Arc::new(Mutex::new(HashMap::new())),
+                next_request_id: Arc::new(AtomicU64::new(1)),
+                stop_requested: Arc::new(AtomicBool::new(false)),
+                replaying_history: Arc::new(AtomicBool::new(false)),
+                child: Arc::new(Mutex::new(child)),
+                assistant_message_id: Arc::new(Mutex::new(None)),
+                last_activity: Arc::new(Mutex::new(std::time::Instant::now())),
+            },
+            input_rx,
+        )
+    }
+
+    #[test]
+    fn activity_aware_prompt_request_survives_past_timeout_while_active() {
+        let (control, input_rx) = test_session_control();
+        let control_clone = control.clone();
+        let responder = thread::spawn(move || {
+            let line = input_rx.recv().expect("receive prompt request");
+            let req: Value = serde_json::from_str(&line).expect("parse request json");
+            let id = req["id"].as_u64().expect("request id");
+
+            // Keep refreshing activity past the 80ms inactivity timeout.
+            for _ in 0..4 {
+                thread::sleep(Duration::from_millis(35));
+                *control_clone.last_activity.lock().unwrap() = std::time::Instant::now();
+            }
+
+            let tx = control_clone
+                .pending
+                .lock()
+                .unwrap()
+                .remove(&id)
+                .expect("pending waiter still registered");
+            tx.send(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "stopReason": "end_turn" }
+            }))
+            .expect("send response");
+        });
+
+        let result = acp_request_with_options(
+            AcpProvider::Antigravity,
+            &control,
+            "session/prompt",
+            serde_json::json!({ "sessionId": "agy-1" }),
+            Duration::from_millis(80),
+            true,
+            Duration::from_millis(15),
+        );
+        responder.join().unwrap();
+        let result = result.expect("active prompt should not time out");
+        assert_eq!(result["stopReason"], "end_turn");
+    }
+
+    #[test]
+    fn activity_aware_prompt_request_times_out_when_idle() {
+        let (control, _input_rx) = test_session_control();
+        let result = acp_request_with_options(
+            AcpProvider::Antigravity,
+            &control,
+            "session/prompt",
+            serde_json::json!({ "sessionId": "agy-1" }),
+            Duration::from_millis(60),
+            true,
+            Duration::from_millis(15),
+        );
+        assert!(result.is_err());
+        assert!(control.pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn late_stop_reason_response_maps_to_completed_observation() {
+        let line = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "result": { "stopReason": "end_turn" }
+        })
+        .to_string();
+        let observation = acp_observation_from_line(AcpProvider::Antigravity, &line, false)
+            .expect("parse stopReason")
+            .expect("produce observation");
+        assert_eq!(observation.status.as_deref(), Some("completed"));
+        assert_eq!(observation.step.as_deref(), Some("Prompt completed"));
     }
 }

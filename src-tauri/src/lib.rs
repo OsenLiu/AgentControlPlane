@@ -149,6 +149,7 @@ pub(crate) struct SessionControl {
     pub(crate) replaying_history: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) child: Arc<Mutex<Child>>,
     pub(crate) assistant_message_id: Arc<Mutex<Option<String>>>,
+    pub(crate) last_activity: Arc<Mutex<std::time::Instant>>,
 }
 
 pub(crate) const GITHUB_CREDENTIAL_SERVICE: &str = "com.agentcontrolplane.desktop.github";
@@ -3414,6 +3415,7 @@ fn start_claude_turn(
         replaying_history: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         child: child.clone(),
         assistant_message_id: Arc::new(Mutex::new(Some(assistant_message_id.clone()))),
+        last_activity: Arc::new(Mutex::new(std::time::Instant::now())),
     };
     let pid = child
         .lock()
