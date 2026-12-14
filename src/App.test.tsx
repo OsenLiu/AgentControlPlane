@@ -2372,7 +2372,7 @@ describe("App", () => {
     expect(await screen.findByRole("button", { name: "Stop session" })).toBeEnabled();
   });
 
-  it("sends a chat message to a managed Copilot session", async () => {
+  it("sends a multiline chat message with an attachment when Enter is pressed", async () => {
     const session = {
       id: "managed-session",
       project: "demo",
@@ -2413,15 +2413,21 @@ describe("App", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent sessions" }));
     const input = await screen.findByRole("textbox", { name: "Message Copilot" });
+    expect(input.tagName).toBe("TEXTAREA");
     fireEvent.change(input, { target: { value: "What changed?" } });
+    expect(fireEvent.keyDown(input, { key: "Enter", shiftKey: true })).toBe(true);
+    expect(invokeMock).not.toHaveBeenCalledWith("send_session_message", expect.anything());
+    fireEvent.change(input, { target: { value: "What changed?\nPlease explain." } });
     vi.mocked(open).mockResolvedValueOnce(["/tmp/notes file.txt"]);
     fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
     await screen.findByText("/tmp/notes file.txt");
-    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(invokeMock).not.toHaveBeenCalledWith("send_session_message", expect.anything());
+    fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("send_session_message", {
       sessionId: "managed-session",
-      message: "What changed?",
+      message: "What changed?\nPlease explain.",
       attachments: ["/tmp/notes file.txt"],
     }));
     expect(await screen.findByText("What changed?")).toBeTruthy();
@@ -2706,6 +2712,9 @@ describe("App", () => {
     expect(filteredOptions).toHaveLength(1);
     expect(filteredOptions[0].textContent).toContain("/compact");
 
+    expect(fireEvent.keyDown(input, { key: "Enter", shiftKey: true })).toBe(true);
+    expect(input.value).toBe("/co");
+    expect(invokeMock).not.toHaveBeenCalledWith("send_session_message", expect.anything());
     fireEvent.keyDown(input, { key: "Enter" });
     expect(input.value).toBe("/compact ");
     expect(screen.queryByRole("listbox", { name: "Slash commands" })).toBeNull();

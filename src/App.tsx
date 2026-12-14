@@ -683,7 +683,7 @@ function AgentSessionsView({
   const [messageAttachments, setMessageAttachments] = useState<string[]>([]);
   const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
   const [providerSlashCommands, setProviderSlashCommands] = useState<SlashCommand[]>([]);
-  const replyInputRef = useRef<HTMLInputElement | null>(null);
+  const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const taskPromptRef = useRef<HTMLTextAreaElement | null>(null);
   const [permissionRequest, setPermissionRequest] = useState<PermissionRequest | null>(null);
   const [archivedView, setArchivedView] = useState(initialArchived);
@@ -1274,16 +1274,25 @@ function AgentSessionsView({
                 onHover={chatSlash.setActiveIndex}
               />
               <form className="reply-row" onSubmit={sendMessage}>
-                <input
+                <textarea
                   ref={replyInputRef}
                   value={messageDraft}
                   onChange={(event) => chatSlash.handleChange(event.currentTarget.value)}
-                  onKeyDown={chatSlash.handleKeyDown}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                    if (event.key === "Enter" && event.shiftKey) return;
+                    chatSlash.handleKeyDown(event);
+                    if (event.key === "Enter" && !event.defaultPrevented && !event.ctrlKey && !event.altKey && !event.metaKey) {
+                      event.preventDefault();
+                      if (!chatInputDisabled && messageDraft.trim()) event.currentTarget.form?.requestSubmit();
+                    }
+                  }}
                   disabled={chatInputDisabled}
                   placeholder={selectedSession.managed ? selectedSession.status === "waiting" ? `Reply to ${selectedSessionProviderName}…` : `Message ${selectedSessionProviderName}…` : "This session is read only"}
                   aria-label={`Message ${selectedSessionProviderName}`}
                   aria-expanded={chatSlash.isOpen}
                   aria-autocomplete="list"
+                  rows={3}
                 />
                 <button
                   className="primary-button"
@@ -1293,6 +1302,7 @@ function AgentSessionsView({
                   {sendingMessage ? "Sending…" : "Send"} <span>↗</span>
                 </button>
               </form>
+              <span className="reply-hint">Enter to send · Shift+Enter for a new line</span>
               <AttachmentPicker paths={messageAttachments} onChange={setMessageAttachments} disabled={chatInputDisabled} />
             </div>
             <div className="control-actions">
