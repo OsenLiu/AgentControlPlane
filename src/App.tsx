@@ -766,10 +766,12 @@ function AgentSessionsView({
   });
   const visibleTranscript = transcript
     .map((message) => ({ ...message, content: getTranscriptDisplayContent(message) }))
-    .filter((message) => message.role !== "assistant" || message.content.length > 0);
+    .filter((message) => message.role !== "assistant" || message.content.length > 0)
+    .reverse();
   const visibleFullTranscript = fullTranscript
     .map((message) => ({ ...message, content: getTranscriptDisplayContent(message) }))
-    .filter((message) => message.role !== "assistant" || message.content.length > 0);
+    .filter((message) => message.role !== "assistant" || message.content.length > 0)
+    .reverse();
   const normalizedFullTranscriptQuery = fullTranscriptQuery.trim().toLowerCase();
   const filteredFullTranscript = normalizedFullTranscriptQuery
     ? visibleFullTranscript.filter((message) => {
@@ -986,10 +988,10 @@ function AgentSessionsView({
     }
   }
 
-  function jumpToFullTranscriptBottom() {
+  function jumpToFullTranscriptTop() {
     const container = fullTranscriptListRef.current;
     if (!container) return;
-    container.scrollTop = container.scrollHeight;
+    container.scrollTop = 0;
   }
 
   async function refreshSessions() {
@@ -1245,12 +1247,12 @@ function AgentSessionsView({
           <div className="transcript" style={{ "--transcript-font-size": `${transcriptFontSize}px` } as CSSProperties}>
             {visibleTranscript.length === 0 && <div className="transcript-line active-line"><time>{formatLocalTimestamp(selectedSession.elapsed)}</time><div><span className="transcript-label agent-label">{selectedSession.provider.toUpperCase()}</span><p>{selectedSession.lastEvent || "No transcript events have been recorded."}</p><span className="typing-indicator"><i /><i /><i /> {selectedSession.status === "running" ? "Working" : "Idle"}</span></div></div>}
             {visibleTranscript.map((message, index) => (
-              <div className={`transcript-line ${index === visibleTranscript.length - 1 ? "active-line" : ""}`} key={`${message.timestamp}-${index}`}>
+              <div className={`transcript-line ${index === 0 ? "active-line" : ""}`} key={`${message.timestamp}-${index}`}>
                 <time>{formatLocalTimestamp(message.timestamp)}</time>
                 <div>
                   <span className={`transcript-label ${message.role === "user" ? "user-label" : "agent-label"}`}>{message.role === "user" ? "YOU" : selectedSession.provider.toUpperCase()}</span>
                   <p>{message.content}</p>
-                  {index === visibleTranscript.length - 1 && selectedSession.status === "running" && <span className="typing-indicator"><i /><i /><i /> Working</span>}
+                  {index === 0 && selectedSession.status === "running" && <span className="typing-indicator"><i /><i /><i /> Working</span>}
                 </div>
               </div>
             ))}
@@ -1374,10 +1376,10 @@ function AgentSessionsView({
                 <button
                   type="button"
                   className="secondary-button"
-                  onClick={jumpToFullTranscriptBottom}
+                  onClick={jumpToFullTranscriptTop}
                   disabled={filteredFullTranscriptByType.length === 0}
                 >
-                  Jump to bottom
+                  Jump to top
                 </button>
                 <button
                   type="button"
@@ -1417,7 +1419,7 @@ function AgentSessionsView({
               )}
               {filteredFullTranscriptByType.map((message, index) => (
                 <div
-                  className={`transcript-line ${message.role === "activity" ? "transcript-activity-line" : ""} ${index === filteredFullTranscriptByType.length - 1 ? "active-line" : ""}`}
+                  className={`transcript-line ${message.role === "activity" ? "transcript-activity-line" : ""} ${index === 0 ? "active-line" : ""}`}
                   key={`full-${message.timestamp}-${message.eventType ?? message.role}-${index}`}
                 >
                   <time>{formatLocalTimestamp(message.timestamp)}</time>
@@ -1439,7 +1441,7 @@ function AgentSessionsView({
                         <pre>{message.details}</pre>
                       </details>
                     )}
-                    {index === filteredFullTranscriptByType.length - 1 && message.role !== "activity" && selectedSession.status === "running" && (
+                    {index === 0 && message.role !== "activity" && selectedSession.status === "running" && (
                       <span className="typing-indicator"><i /><i /><i /> Working</span>
                     )}
                   </div>

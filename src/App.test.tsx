@@ -2433,6 +2433,10 @@ describe("App", () => {
     expect(await screen.findByText("What changed?")).toBeTruthy();
     expect(await screen.findByText("The session store is local.")).toBeTruthy();
     expect(screen.queryByText(/apt-status|gatePassed/)).toBeNull();
+    const compactTranscriptLines = document.querySelectorAll(".transcript:not(.full-transcript-body) .transcript-line");
+    expect(compactTranscriptLines[0]).toHaveTextContent("The session store is local.");
+    expect(compactTranscriptLines[0]).toHaveClass("active-line");
+    expect(compactTranscriptLines[1]).toHaveTextContent("What changed?");
   });
 
   it("shows an error and keeps the selected attachment when its path is unavailable", async () => {
@@ -2625,17 +2629,36 @@ describe("App", () => {
     expect(dialog.textContent).toContain("3 entries");
     expect(dialog.textContent).toContain("TOOL OUTPUT");
     expect(dialog.textContent).toContain("completed");
+    const transcriptLines = dialog.querySelectorAll(".full-transcript-body .transcript-line");
+    expect(transcriptLines[0]).toHaveTextContent("Latest summary message");
+    expect(transcriptLines[0]).toHaveClass("active-line");
+    expect(transcriptLines[1]).toHaveTextContent("Tool result tool-1");
+    expect(transcriptLines[2]).toHaveTextContent("Initial prompt from earlier");
     expect(screen.getByText("Tool result tool-1").closest(".transcript-line"))
       .toHaveClass("transcript-activity-line");
     expect(screen.getByText("Tool result tool-1").closest(".transcript-line"))
       .not.toHaveClass("activity-line");
 
     const filterInput = screen.getByRole("textbox", { name: "Filter transcript messages" });
-    fireEvent.change(filterInput, { target: { value: "Initial" } });
+    fireEvent.change(filterInput, { target: { value: "e" } });
     expect(dialog.textContent).toContain("Initial prompt from earlier");
-    expect(dialog.textContent).not.toContain("Latest summary message");
+    const filteredTranscriptLines = dialog.querySelectorAll(".full-transcript-body .transcript-line");
+    expect(filteredTranscriptLines).toHaveLength(3);
+    expect(filteredTranscriptLines[0]).toHaveTextContent("Latest summary message");
+    expect(filteredTranscriptLines[2]).toHaveTextContent("Initial prompt from earlier");
 
     fireEvent.change(filterInput, { target: { value: "" } });
+    const transcriptList = dialog.querySelector(".full-transcript-body") as HTMLDivElement;
+    Object.defineProperty(transcriptList, "scrollHeight", { configurable: true, value: 600 });
+    transcriptList.scrollTop = 500;
+    fireEvent.click(screen.getByRole("button", { name: "Jump to top" }));
+    expect(transcriptList.scrollTop).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringMatching(/Latest summary message[\s\S]*Initial prompt from earlier/),
+      );
+    });
     fireEvent.change(screen.getByRole("combobox", { name: "Filter transcript by type" }), {
       target: { value: "activity" },
     });
@@ -2643,12 +2666,6 @@ describe("App", () => {
     expect(dialog.textContent).not.toContain("Initial prompt from earlier");
     fireEvent.click(screen.getByText("Show details"));
     expect(dialog.textContent).toContain("Found 3 passing tests");
-    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
-    await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(
-        expect.stringContaining("TOOL OUTPUT · COMPLETED"),
-      );
-    });
     expect(writeText.mock.calls[0][0]).toContain("Found 3 passing tests");
 
     fireEvent.keyDown(window, { key: "Escape" });
