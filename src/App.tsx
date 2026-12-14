@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, onAction, requestPermission } from "@tauri-apps/plugin-notification";
 import appMetadata from "../package.json";
+import { AttachmentPicker } from "./AttachmentPicker";
 import { OpenTaskInVSCodeButton } from "./project/OpenTaskInVSCodeButton";
 import {
   ProjectDependenciesTab,
@@ -661,6 +662,7 @@ function AgentSessionsView({
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState(projectId ?? "");
   const [task, setTask] = useState("");
+  const [taskAttachments, setTaskAttachments] = useState<string[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<AgentProvider | null>(null);
   const [starting, setStarting] = useState(false);
   const [resuming, setResuming] = useState(false);
@@ -678,6 +680,7 @@ function AgentSessionsView({
   const fullTranscriptOpenRef = useRef(false);
   const fullTranscriptListRef = useRef<HTMLDivElement | null>(null);
   const [messageDraft, setMessageDraft] = useState("");
+  const [messageAttachments, setMessageAttachments] = useState<string[]>([]);
   const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
   const [providerSlashCommands, setProviderSlashCommands] = useState<SlashCommand[]>([]);
   const replyInputRef = useRef<HTMLInputElement | null>(null);
@@ -735,6 +738,7 @@ function AgentSessionsView({
         rows={3}
       />
     </div>
+    <AttachmentPicker paths={taskAttachments} onChange={setTaskAttachments} disabled={starting} />
   </>;
   const selectedSessionProviderName = selectedSession?.provider === "copilot"
     ? "Copilot"
@@ -830,6 +834,7 @@ function AgentSessionsView({
     setFullTranscriptQuery("");
     setFullTranscriptTypeFilter("all");
     setCopiedTranscript(false);
+    setMessageAttachments([]);
     if (!selectedSession) {
       setTranscript([]);
       return;
@@ -1042,6 +1047,7 @@ function AgentSessionsView({
         projectId: null,
         task: "",
         resumeSessionId: selectedSession.id,
+        attachments: [],
       });
       setArchivedView(false);
       await loadSessions(false);
@@ -1062,8 +1068,10 @@ function AgentSessionsView({
         provider: activeProvider,
         projectId: selectedProjectId,
         task: task.trim(),
+        attachments: taskAttachments,
       });
       setTask("");
+      setTaskAttachments([]);
       await loadSessions();
     } catch (reason) {
       setLoadError(reason instanceof Error ? reason.message : String(reason));
@@ -1081,8 +1089,10 @@ function AgentSessionsView({
       await invoke("send_session_message", {
         sessionId: selectedSession.id,
         message: messageDraft,
+        attachments: messageAttachments,
       });
       setMessageDraft("");
+      setMessageAttachments([]);
       await loadTranscript(selectedSession.id);
       await loadSessions();
     } catch (reason) {
@@ -1283,6 +1293,7 @@ function AgentSessionsView({
                   {sendingMessage ? "Sending…" : "Send"} <span>↗</span>
                 </button>
               </form>
+              <AttachmentPicker paths={messageAttachments} onChange={setMessageAttachments} disabled={chatInputDisabled} />
             </div>
             <div className="control-actions">
               <button

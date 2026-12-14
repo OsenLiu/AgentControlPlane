@@ -3,7 +3,9 @@ use crate::{
     SlashCommand, TranscriptActivity, antigravity_command, append_assistant_chunk,
     capture_session_activity, configure_agent_process, copilot_command, fail_project_task,
     handle_project_task_turn, insert_session_message, list_agent_sessions_from_connection,
-    project_features::{increment_project_task_step, prepare_task_worktree, project_task_step_usage},
+    project_features::{
+        increment_project_task_step, prepare_task_worktree, project_task_step_usage,
+    },
     project_session_auto_approve_permissions, reset_task_after_start_failure,
     terminate_agent_process, update_session_slash_commands, update_session_status,
     update_session_token_count, validate_session_message_status,
@@ -1387,6 +1389,16 @@ pub(crate) fn start_acp_session_blocking(
     let provider_id = provider.id();
     let short_name = provider.short_name();
     let mut task = task.trim().to_owned();
+    if let Some(task_id) = task_id.as_deref() {
+        let attachments = {
+            let connection = database
+                .0
+                .lock()
+                .map_err(|_| "Project database is unavailable.".to_owned())?;
+            crate::project_features::project_task_attachment_paths(&connection, task_id)?
+        };
+        task = crate::format_attached_files(&task, &attachments)?;
+    }
     if let Some(resume_session_id) = resume_session_id.as_deref() {
         if processes
             .0

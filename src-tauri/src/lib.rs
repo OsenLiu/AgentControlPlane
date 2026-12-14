@@ -38,8 +38,9 @@ use project_features::{
     get_project_dependencies, get_project_diff, get_project_pipelines, get_project_ref_diff,
     increment_project_task_step, link_project_task_session, list_project_git_refs,
     list_project_skills, list_project_tasks, list_project_terminals, prepare_task_worktree,
-    resize_project_terminal, set_project_task_archived, set_project_task_loop_enabled,
-    set_project_task_status, take_next_loop_task, update_project_task, write_project_terminal,
+    project_task_attachment_paths, resize_project_terminal, set_project_task_archived,
+    set_project_task_loop_enabled, set_project_task_status, take_next_loop_task,
+    update_project_task, write_project_terminal,
 };
 
 #[derive(Clone)]
@@ -1229,6 +1230,24 @@ pub(crate) fn validate_session_message_status(
         return Err("Wait for the agent to finish its current response.".to_owned());
     }
     Ok(())
+}
+
+fn format_attached_files(prompt: &str, attachments: &[String]) -> Result<String, String> {
+    if attachments.is_empty() {
+        return Ok(prompt.to_owned());
+    }
+
+    let mut formatted = format!("{prompt}\n\nAttached files:");
+    for path in attachments {
+        if !Path::new(path).is_file() {
+            return Err(format!("Attached file is unavailable: {path}"));
+        }
+        let quoted_path = serde_json::to_string(path)
+            .map_err(|error| format!("Unable to format attached file path: {error}"))?;
+        formatted.push_str("\n- ");
+        formatted.push_str(&quoted_path);
+    }
+    Ok(formatted)
 }
 
 pub(crate) fn insert_session_message(
@@ -2613,6 +2632,7 @@ fn list_agent_sessions(
 async fn send_session_message(
     session_id: String,
     message: String,
+    attachments: Vec<String>,
     database: State<'_, Database>,
     processes: State<'_, SessionProcesses>,
     app: tauri::AppHandle,
@@ -2620,6 +2640,7 @@ async fn send_session_message(
     let database = Database(database.0.clone());
     let processes = SessionProcesses(processes.0.clone());
     run_agent_operation(move || {
+        let message = format_attached_files(&message, &attachments)?;
         let provider: String = database
             .0
             .lock()
@@ -2918,6 +2939,7 @@ async fn start_agent_session(
     provider: String,
     project_id: Option<String>,
     task: String,
+    attachments: Vec<String>,
     resume_session_id: Option<String>,
     task_id: Option<String>,
     database: State<'_, Database>,
@@ -2927,6 +2949,11 @@ async fn start_agent_session(
     let database = Database(database.0.clone());
     let processes = SessionProcesses(processes.0.clone());
     run_agent_operation(move || {
+        let task = if resume_session_id.is_none() && task_id.is_none() {
+            format_attached_files(&task, &attachments)?
+        } else {
+            task
+        };
         if resume_session_id.is_none() {
             ensure_agent_provider_enabled(&database, &provider)?;
         }
@@ -3054,7 +3081,7 @@ fn check_claude_cli() -> Result<(), String> {
 
 fn start_claude_code_session_blocking(
     project_id: Option<String>,
-    task: String,
+    mut task: String,
     resume_session_id: Option<String>,
     task_id: Option<String>,
     loop_owned: bool,
@@ -3062,6 +3089,16 @@ fn start_claude_code_session_blocking(
     processes: SessionProcesses,
     app: tauri::AppHandle,
 ) -> Result<AgentSession, String> {
+    if let Some(task_id) = task_id.as_deref() {
+        let attachments = {
+            let connection = database
+                .0
+                .lock()
+                .map_err(|_| "Project database is unavailable.".to_owned())?;
+            project_task_attachment_paths(&connection, task_id)?
+        };
+        task = format_attached_files(&task, &attachments)?;
+    }
     check_claude_cli()?;
     if let Some(session_id) = resume_session_id.as_deref() {
         if processes
@@ -4093,6 +4130,31 @@ mod tests {
         AcpObservation, acp_activity_from_message, acp_observation_from_line,
         acp_token_count_from_message, acp_usage_update_for_session,
     };
+
+    #[test]
+    fn attached_file_paths_are_validated_and_formatted_as_discrete_entries() {
+        let root = std::env::temp_dir().join(format!("attachments-{}", copilot_session_id()));
+        fs::create_dir_all(&root).expect("create attachment fixture");
+        let file = root.join("素材 file.txt");
+        fs::write(&file, "fixture").expect("create attached file");
+        let path = file.to_string_lossy().into_owned();
+
+        assert_eq!(
+            format_attached_files("Review this", &[]).expect("plain prompt"),
+            "Review this"
+        );
+        let formatted = format_attached_files("Review this", std::slice::from_ref(&path))
+            .expect("format existing attachment");
+        assert!(formatted.contains("Attached files:\n- "));
+        assert!(formatted.contains(&serde_json::to_string(&path).unwrap()));
+
+        let missing = root.join("missing file.txt").to_string_lossy().into_owned();
+        let error = format_attached_files("Review this", &[missing.clone()])
+            .expect_err("missing attachment must be rejected");
+        assert!(error.contains(&missing));
+
+        fs::remove_dir_all(&root).expect("remove attachment fixture");
+    }
 
     #[test]
     fn vscode_launch_reports_missing_executable_and_unavailable_workspace() {
