@@ -238,6 +238,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> rusqlite::Result<()>
            loop_enabled INTEGER NOT NULL DEFAULT 1,
            origin TEXT NOT NULL DEFAULT 'user',
            session_id TEXT,
+           worktree_path TEXT,
            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
          );
@@ -423,6 +424,12 @@ pub(crate) fn initialize_schema(connection: &Connection) -> rusqlite::Result<()>
                 })
         })
         .and_then(|_| {
+            connection.execute("ALTER TABLE project_tasks ADD COLUMN worktree_path TEXT", [])
+                .or_else(|error| {
+                    if error.to_string().contains("duplicate column name: worktree_path") { Ok(0) } else { Err(error) }
+                })
+        })
+        .and_then(|_| {
             connection.execute("ALTER TABLE project_tasks ADD COLUMN source_url TEXT", [])
                 .or_else(|error| {
                     if error.to_string().contains("duplicate column name: source_url") { Ok(0) } else { Err(error) }
@@ -517,7 +524,16 @@ fn list_tasks(connection: &Connection, project_id: &str) -> Result<Vec<ProjectTa
         .prepare(
             "SELECT id, project_id, title, description, provider, mode, model, step_budget, steps_used, auto_approve,
                     status, loop_enabled, origin, session_id,
-                    (SELECT worktree_path FROM agent_sessions s WHERE s.id = project_tasks.session_id),
+                    COALESCE(
+                      (SELECT worktree_path FROM agent_sessions s
+                       WHERE s.id = project_tasks.session_id
+                         AND TRIM(COALESCE(s.worktree_path, '')) != ''),
+                      CASE
+                        WHEN TRIM(COALESCE(project_tasks.worktree_path, '')) != ''
+                        THEN project_tasks.worktree_path
+                        ELSE NULL
+                      END
+                    ),
                     created_at, updated_at, archived,
                     CASE WHEN project_tasks.status = 'in_progress' AND EXISTS (
                       SELECT 1 FROM agent_sessions s
@@ -542,7 +558,16 @@ fn task_by_id(connection: &Connection, task_id: &str) -> rusqlite::Result<Projec
     connection.query_row(
         "SELECT id, project_id, title, description, provider, mode, model, step_budget, steps_used, auto_approve,
                 status, loop_enabled, origin, session_id,
-                (SELECT worktree_path FROM agent_sessions s WHERE s.id = project_tasks.session_id),
+                COALESCE(
+                  (SELECT worktree_path FROM agent_sessions s
+                   WHERE s.id = project_tasks.session_id
+                     AND TRIM(COALESCE(s.worktree_path, '')) != ''),
+                  CASE
+                    WHEN TRIM(COALESCE(project_tasks.worktree_path, '')) != ''
+                    THEN project_tasks.worktree_path
+                    ELSE NULL
+                  END
+                ),
                 created_at, updated_at, archived,
                 CASE WHEN project_tasks.status = 'in_progress' AND EXISTS (
                   SELECT 1 FROM agent_sessions s
@@ -981,18 +1006,21 @@ pub(crate) fn create_agent_task_proposals(
     connection: &Connection,
     session_id: &str,
 ) -> Result<(), String> {
-    let project_id = connection
+    let session_context = connection
         .query_row(
-            "SELECT p.id FROM projects p JOIN agent_sessions s ON s.project_id = p.id
+            "SELECT p.id, s.worktree_path FROM projects p JOIN agent_sessions s ON s.project_id = p.id
              WHERE s.id = ?1 AND p.agent_task_creation = 1",
             [session_id],
-            |row| row.get::<_, String>(0),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
         )
         .optional()
         .map_err(|error| format!("Unable to check agent-task setting: {error}"))?;
-    let Some(project_id) = project_id else {
+    let Some((project_id, parent_worktree_path)) = session_context else {
         return Ok(());
     };
+    let parent_worktree_path = parent_worktree_path.filter(|path| !path.trim().is_empty());
+    let use_worktree = parent_worktree_path.is_some();
+    let workspace_locked = use_worktree;
     let mut statement = connection
         .prepare(
             "SELECT content FROM session_messages
@@ -1021,9 +1049,18 @@ pub(crate) fn create_agent_task_proposals(
         if !duplicate {
             connection
                 .execute(
-                    "INSERT INTO project_tasks (id, project_id, title, description, origin)
-                     VALUES (?1, ?2, ?3, ?4, 'agent')",
-                    params![new_id("task"), project_id, title, description],
+                    "INSERT INTO project_tasks
+                       (id, project_id, title, description, origin, use_worktree, workspace_locked, worktree_path)
+                     VALUES (?1, ?2, ?3, ?4, 'agent', ?5, ?6, ?7)",
+                    params![
+                        new_id("task"),
+                        project_id,
+                        title,
+                        description,
+                        use_worktree,
+                        workspace_locked,
+                        parent_worktree_path
+                    ],
                 )
                 .map_err(|error| format!("Unable to create proposed project task: {error}"))?;
         }
@@ -1105,16 +1142,20 @@ pub(crate) fn link_project_task_session(
         .optional()
         .map_err(|error| format!("Unable to validate the agent session: {error}"))?
         .ok_or_else(|| "The agent session must belong to this project.".to_owned())?;
-    let task_uses_worktree: bool = connection
+    let (task_uses_worktree, task_worktree_path): (bool, Option<String>) = connection
         .query_row(
-            "SELECT use_worktree FROM project_tasks WHERE id = ?1 AND project_id = ?2",
+            "SELECT use_worktree, worktree_path FROM project_tasks WHERE id = ?1 AND project_id = ?2",
             params![task_id, project_id],
-            |row| row.get::<_, i64>(0).map(|value| value != 0),
+            |row| Ok((row.get::<_, i64>(0)? != 0, row.get(1)?)),
         )
         .optional()
         .map_err(|error| format!("Unable to validate the project task: {error}"))?
         .ok_or_else(|| "The task was not found in this project.".to_owned())?;
-    if task_uses_worktree != session_worktree_path.is_some() {
+    let session_worktree_path = session_worktree_path.filter(|path| !path.trim().is_empty());
+    let task_worktree_path = task_worktree_path.filter(|path| !path.trim().is_empty());
+    if task_uses_worktree != session_worktree_path.is_some()
+        || (task_worktree_path.is_some() && task_worktree_path != session_worktree_path)
+    {
         return Err("The agent session workspace does not match the task setting.".to_owned());
     }
     let changed = connection
@@ -1216,6 +1257,50 @@ fn git_common_dir(path: &Path) -> Result<PathBuf, String> {
     common_dir
         .canonicalize()
         .map_err(|error| format!("Unable to validate the Git repository: {error}"))
+}
+
+pub(crate) fn prepare_task_worktree_for_task(
+    project_path: &Path,
+    task_id: &str,
+    existing_worktree_path: Option<&str>,
+) -> Result<(PathBuf, String), String> {
+    let Some(existing_worktree_path) =
+        existing_worktree_path.filter(|path| !path.trim().is_empty())
+    else {
+        return prepare_task_worktree(project_path, task_id);
+    };
+    let project_path = project_path
+        .canonicalize()
+        .map_err(|error| format!("The project folder is unavailable: {error}"))?;
+    let worktree_path = PathBuf::from(existing_worktree_path);
+    if !worktree_path.exists() {
+        return Err("The parent task worktree folder is no longer available.".to_owned());
+    }
+    let canonical_worktree = worktree_path
+        .canonicalize()
+        .map_err(|error| format!("Unable to read the parent task worktree: {error}"))?;
+    let worktree_root = PathBuf::from(git_text(
+        &canonical_worktree,
+        &["rev-parse", "--show-toplevel"],
+    )?)
+    .canonicalize()
+    .map_err(|error| format!("Unable to validate the parent task worktree: {error}"))?;
+    if worktree_root != canonical_worktree
+        || canonical_worktree == project_path
+        || git_common_dir(&project_path)? != git_common_dir(&canonical_worktree)?
+    {
+        return Err(
+            "The parent task worktree folder does not belong to this repository.".to_owned(),
+        );
+    }
+    let existing_branch = git_text(&canonical_worktree, &["branch", "--show-current"])?;
+    let branch = if existing_branch.is_empty() {
+        git_text(&canonical_worktree, &["rev-parse", "--short", "HEAD"])
+            .unwrap_or_else(|_| "HEAD".to_owned())
+    } else {
+        existing_branch
+    };
+    Ok((canonical_worktree, branch))
 }
 
 pub(crate) fn prepare_task_worktree(
@@ -3098,6 +3183,131 @@ mod tests {
         let tasks = list_tasks(&connection, "project-1").expect("task list");
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].origin, "agent");
+        assert!(!tasks[0].use_worktree);
+        assert!(!tasks[0].workspace_locked);
+        assert_eq!(tasks[0].worktree_path, None);
         assert!(tasks[0].description.contains("- Users can inspect events"));
+    }
+
+    #[test]
+    fn agent_task_proposals_inherit_and_reuse_parent_worktree() {
+        let temporary_root = env::temp_dir().join(new_id("followup-worktree-test"));
+        let repository = temporary_root.join("project");
+        initialize_test_repository(&repository, None);
+
+        let (parent_worktree_path, parent_branch) =
+            prepare_task_worktree(&repository, "task-parent").expect("create parent worktree");
+        fs::write(parent_worktree_path.join("parent-work.txt"), "from parent\n")
+            .expect("write parent worktree marker");
+        let parent_worktree_str = parent_worktree_path.to_string_lossy().into_owned();
+
+        let connection = Connection::open_in_memory().expect("in-memory database");
+        connection
+            .execute_batch(
+                "CREATE TABLE projects (
+                   id TEXT PRIMARY KEY, path TEXT NOT NULL,
+                   looping INTEGER NOT NULL DEFAULT 0,
+                   agent_task_creation INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE agent_sessions (
+                   id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT, current_step TEXT,
+                   worktree_path TEXT
+                 );
+                 CREATE TABLE session_messages (
+                   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, sequence INTEGER NOT NULL,
+                   role TEXT NOT NULL, content TEXT NOT NULL DEFAULT ''
+                 );",
+            )
+            .expect("core schema");
+        initialize_schema(&connection).expect("feature schema");
+        connection
+            .execute(
+                "INSERT INTO projects (id, path, agent_task_creation) VALUES ('project-1', ?1, 1)",
+                [repository.to_string_lossy().as_ref()],
+            )
+            .expect("project row");
+        connection
+            .execute(
+                "INSERT INTO agent_sessions (id, project_id, worktree_path)
+                 VALUES ('session-parent', 'project-1', ?1)",
+                [&parent_worktree_str],
+            )
+            .expect("parent session row");
+        connection
+            .execute(
+                "INSERT INTO session_messages (id, session_id, sequence, role, content)
+                 VALUES ('message-1', 'session-parent', 1, 'assistant',
+                   'Follow-up: ```apt-task
+                   {\"title\":\"Finish parent task\",\"purpose\":\"Continue parent worktree changes\"}
+                   ```')",
+                [],
+            )
+            .expect("proposal message");
+
+        create_agent_task_proposals(&connection, "session-parent").expect("create proposal");
+        let tasks = list_tasks(&connection, "project-1").expect("list tasks");
+        assert_eq!(tasks.len(), 1);
+        let followup = &tasks[0];
+        assert_eq!(followup.origin, "agent");
+        assert!(followup.use_worktree);
+        assert!(followup.workspace_locked);
+        assert_eq!(
+            followup.worktree_path.as_deref(),
+            Some(parent_worktree_str.as_str())
+        );
+
+        let (resolved_path, resolved_branch) = prepare_task_worktree_for_task(
+            &repository,
+            &followup.id,
+            followup.worktree_path.as_deref(),
+        )
+        .expect("reuse parent worktree for follow-up task");
+        assert_eq!(resolved_path, parent_worktree_path);
+        assert_eq!(resolved_branch, parent_branch);
+        assert!(resolved_path.join("parent-work.txt").exists());
+        assert!(
+            !temporary_root
+                .join("project-worktrees")
+                .join(&followup.id)
+                .exists()
+        );
+
+        fs::remove_dir_all(temporary_root).expect("remove temporary repository");
+    }
+
+    #[test]
+    fn inherited_worktree_validation_rejects_missing_main_and_unrelated_paths() {
+        let temporary_root = env::temp_dir().join(new_id("followup-worktree-invalid-test"));
+        let repository = temporary_root.join("project");
+        let unrelated = temporary_root.join("unrelated");
+        initialize_test_repository(&repository, None);
+        initialize_test_repository(&unrelated, None);
+
+        let missing_path = temporary_root.join("project-worktrees").join("missing-task");
+        let missing_error = prepare_task_worktree_for_task(
+            &repository,
+            "task-followup",
+            Some(&missing_path.to_string_lossy()),
+        )
+        .unwrap_err();
+        assert!(missing_error.contains("no longer available"));
+
+        let main_error = prepare_task_worktree_for_task(
+            &repository,
+            "task-followup",
+            Some(&repository.to_string_lossy()),
+        )
+        .unwrap_err();
+        assert!(main_error.contains("does not belong to this repository"));
+
+        let unrelated_error = prepare_task_worktree_for_task(
+            &repository,
+            "task-followup",
+            Some(&unrelated.to_string_lossy()),
+        )
+        .unwrap_err();
+        assert!(unrelated_error.contains("does not belong to this repository"));
+
+        fs::remove_dir_all(temporary_root).expect("remove temporary repositories");
     }
 }

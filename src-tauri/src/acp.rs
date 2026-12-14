@@ -3,7 +3,9 @@ use crate::{
     SlashCommand, TranscriptActivity, antigravity_command, append_assistant_chunk,
     capture_session_activity, configure_agent_process, copilot_command, fail_project_task,
     handle_project_task_turn, insert_session_message, list_agent_sessions_from_connection,
-    project_features::{increment_project_task_step, prepare_task_worktree, project_task_step_usage},
+    project_features::{
+        increment_project_task_step, prepare_task_worktree_for_task, project_task_step_usage,
+    },
     project_session_auto_approve_permissions, reset_task_after_start_failure,
     terminate_agent_process, update_session_slash_commands, update_session_status,
     update_session_token_count, validate_session_message_status,
@@ -1498,31 +1500,45 @@ pub(crate) fn start_acp_session_blocking(
             )
         }
     };
-    let (permission_mode, model, use_worktree, worktree_task_id) = {
+    let (permission_mode, model, use_worktree, worktree_task_id, task_worktree_path) = {
         let connection = database
             .0
             .lock()
             .map_err(|_| "Project database is unavailable.".to_owned())?;
         if let Some(task_id) = task_id.as_deref() {
-            let (task_provider, mode, model, use_worktree): (String, String, String, bool) =
-                connection
-                    .query_row(
-                        "SELECT provider, mode, model, use_worktree FROM project_tasks WHERE id = ?1 AND project_id = ?2",
-                        params![task_id, project_id],
-                        |row| {
-                            Ok((
-                                row.get(0)?,
-                                row.get(1)?,
-                                row.get(2)?,
-                                row.get::<_, i64>(3)? != 0,
-                            ))
-                        },
-                    )
-                    .map_err(|error| format!("Unable to read project task settings: {error}"))?;
+            let (task_provider, mode, model, use_worktree, task_worktree_path): (
+                String,
+                String,
+                String,
+                bool,
+                Option<String>,
+            ) = connection
+                .query_row(
+                    "SELECT provider, mode, model, use_worktree, worktree_path
+                     FROM project_tasks
+                     WHERE id = ?1 AND project_id = ?2",
+                    params![task_id, project_id],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get::<_, i64>(3)? != 0,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+                .map_err(|error| format!("Unable to read project task settings: {error}"))?;
             if task_provider != provider_id {
                 return Err("The task is assigned to a different agent.".to_owned());
             }
-            (mode, model, use_worktree, Some(task_id.to_owned()))
+            (
+                mode,
+                model,
+                use_worktree,
+                Some(task_id.to_owned()),
+                task_worktree_path,
+            )
         } else if let Some(resume_session_id) = resume_session_id.as_deref() {
             connection
                 .query_row(
@@ -1533,10 +1549,10 @@ pub(crate) fn start_acp_session_blocking(
                     [resume_session_id],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
                 )
-                .map(|(mode, model)| (mode, model, false, None))
+                .map(|(mode, model)| (mode, model, false, None, None))
                 .map_err(|error| format!("Unable to read resumed session settings: {error}"))?
         } else {
-            ("plan".to_owned(), "auto".to_owned(), false, None)
+            ("plan".to_owned(), "auto".to_owned(), false, None, None)
         }
     };
 
@@ -1552,12 +1568,18 @@ pub(crate) fn start_acp_session_blocking(
 
     provider.check_cli()?;
 
-    if use_worktree {
+    let has_inherited_worktree = task_worktree_path
+        .as_deref()
+        .is_some_and(|path| !path.trim().is_empty());
+    if resume_external_id.is_none() && (use_worktree || has_inherited_worktree) {
         let task_id = worktree_task_id
             .as_deref()
             .ok_or_else(|| "Unable to find the task for its Git worktree.".to_owned())?;
-        let (resolved_worktree_path, worktree_branch) =
-            prepare_task_worktree(Path::new(&project_path), task_id)?;
+        let (resolved_worktree_path, worktree_branch) = prepare_task_worktree_for_task(
+            Path::new(&project_path),
+            task_id,
+            task_worktree_path.as_deref(),
+        )?;
         project_path = resolved_worktree_path.to_string_lossy().into_owned();
         branch = worktree_branch;
         worktree_path = Some(project_path.clone());

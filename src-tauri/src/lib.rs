@@ -37,8 +37,8 @@ use project_features::{
     create_project_terminal, delete_project_task, finish_project_task_session,
     get_project_dependencies, get_project_diff, get_project_pipelines, get_project_ref_diff,
     increment_project_task_step, link_project_task_session, list_project_git_refs,
-    list_project_skills, list_project_tasks, list_project_terminals, prepare_task_worktree,
-    resize_project_terminal, set_project_task_archived, set_project_task_loop_enabled,
+    list_project_skills, list_project_tasks, list_project_terminals,
+    prepare_task_worktree_for_task, resize_project_terminal, set_project_task_archived, set_project_task_loop_enabled,
     set_project_task_status, take_next_loop_task, update_project_task, write_project_terminal,
 };
 
@@ -2027,16 +2027,18 @@ fn task_worktree_path(
     project_id: &str,
     task_id: &str,
 ) -> Result<String, String> {
-    let path: Option<String> = connection
+    let (session_path, task_path): (Option<String>, Option<String>) = connection
         .query_row(
-            "SELECT s.worktree_path FROM project_tasks t
+            "SELECT s.worktree_path, t.worktree_path FROM project_tasks t
              LEFT JOIN agent_sessions s ON s.id = t.session_id AND s.project_id = t.project_id
              WHERE t.id = ?1 AND t.project_id = ?2",
             params![task_id, project_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|error| format!("Unable to find the task worktree: {error}"))?;
-    path.filter(|path| !path.trim().is_empty())
+    session_path
+        .filter(|path| !path.trim().is_empty())
+        .or_else(|| task_path.filter(|path| !path.trim().is_empty()))
         .ok_or_else(|| "This task does not have a prepared worktree.".to_owned())
 }
 
@@ -3163,14 +3165,22 @@ fn start_claude_code_session_blocking(
             )
             .map_err(|error| format!("Unable to find project for Claude Code session: {error}"))?
     };
-    let (permission_mode, model, use_worktree) = if let Some(task_id) = task_id.as_deref() {
+    let (permission_mode, model, use_worktree, task_worktree_path) = if let Some(task_id) =
+        task_id.as_deref()
+    {
         let connection = database
             .0
             .lock()
             .map_err(|_| "Project database is unavailable.".to_owned())?;
-        let (provider, mode, model, use_worktree): (String, String, String, bool) = connection
+        let (provider, mode, model, use_worktree, task_worktree_path): (
+            String,
+            String,
+            String,
+            bool,
+            Option<String>,
+        ) = connection
             .query_row(
-                "SELECT provider, mode, model, use_worktree FROM project_tasks
+                "SELECT provider, mode, model, use_worktree, worktree_path FROM project_tasks
                  WHERE id = ?1 AND project_id = ?2",
                 params![task_id, project_id],
                 |row| {
@@ -3179,6 +3189,7 @@ fn start_claude_code_session_blocking(
                         row.get(1)?,
                         row.get(2)?,
                         row.get::<_, i64>(3)? != 0,
+                        row.get(4)?,
                     ))
                 },
             )
@@ -3186,9 +3197,9 @@ fn start_claude_code_session_blocking(
         if provider != "claudeCode" {
             return Err("The task is assigned to a different agent.".to_owned());
         }
-        (mode, model, use_worktree)
+        (mode, model, use_worktree, task_worktree_path)
     } else {
-        ("plan".to_owned(), "auto".to_owned(), false)
+        ("plan".to_owned(), "auto".to_owned(), false, None)
     };
     let mut worktree_path = None;
     if allow_agent_tasks {
@@ -3202,12 +3213,18 @@ fn start_claude_code_session_blocking(
         );
     }
 
-    if use_worktree {
+    let has_inherited_worktree = task_worktree_path
+        .as_deref()
+        .is_some_and(|path| !path.trim().is_empty());
+    if use_worktree || has_inherited_worktree {
         let task_id = task_id
             .as_deref()
             .ok_or_else(|| "Unable to find the task for its Git worktree.".to_owned())?;
-        let (resolved_worktree_path, worktree_branch) =
-            prepare_task_worktree(Path::new(&project_path), task_id)?;
+        let (resolved_worktree_path, worktree_branch) = prepare_task_worktree_for_task(
+            Path::new(&project_path),
+            task_id,
+            task_worktree_path.as_deref(),
+        )?;
         project_path = resolved_worktree_path.to_string_lossy().into_owned();
         branch = worktree_branch;
         worktree_path = Some(project_path.clone());
@@ -4717,6 +4734,33 @@ mod tests {
         let archived = list_agent_sessions_from_connection(&connection, None, None, None)
             .expect("archived task session query");
         assert!(archived[0].task_archived);
+    }
+
+    #[test]
+    fn followup_task_worktree_path_resolves_before_session_starts() {
+        let connection = Connection::open_in_memory().expect("in-memory database");
+        initialize_schema(&connection).expect("schema");
+        connection
+            .execute(
+                "INSERT INTO projects (id, name, path, branch, current_commit, git_state)
+                 VALUES ('project-1', 'Control Plane', '/tmp/control-plane', 'main', 'abc', 'clean')",
+                [],
+            )
+            .expect("project");
+        connection
+            .execute(
+                "INSERT INTO project_tasks
+                 (id, project_id, title, origin, use_worktree, workspace_locked, worktree_path)
+                 VALUES ('task-followup', 'project-1', 'Continue parent work', 'agent', 1, 1,
+                         '/tmp/control-plane-worktrees/task-parent')",
+                [],
+            )
+            .expect("followup task");
+
+        assert_eq!(
+            task_worktree_path(&connection, "project-1", "task-followup").unwrap(),
+            "/tmp/control-plane-worktrees/task-parent"
+        );
     }
 
     #[test]
