@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import App, { getGreetingForLocalTime } from "./App";
 import { ProjectDiffsTab, ProjectTasksTab } from "./project/ProjectFeatureTabs";
 import { OpenTaskInVSCodeButton } from "./project/OpenTaskInVSCodeButton";
@@ -69,6 +70,7 @@ const settings = {
 };
 
 beforeEach(() => {
+  vi.mocked(open).mockReset();
   testNotificationEvents.handlers.clear();
   testNotificationEvents.actionHandlers.length = 0;
   invokeMock.mockImplementation(async (command) => {
@@ -587,12 +589,16 @@ describe("App", () => {
     const providerSelect = await screen.findByLabelText("AGENT PROVIDER");
     expect(providerSelect).toHaveProperty("value", "antigravity");
     fireEvent.change(screen.getByLabelText("TASK PROMPT"), { target: { value: "Build Antigravity integration" } });
+    vi.mocked(open).mockResolvedValueOnce(["/tmp/素材 file.txt"]);
+    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await screen.findByText("/tmp/素材 file.txt");
     fireEvent.click(screen.getByRole("button", { name: /Start Antigravity session/ }));
 
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("start_agent_session", {
       provider: "antigravity",
       projectId: "/work/website",
       task: "Build Antigravity integration",
+      attachments: ["/tmp/素材 file.txt"],
     }));
 
     const resumeButton = await screen.findByRole("button", { name: "Resume session" });
@@ -602,6 +608,7 @@ describe("App", () => {
       projectId: null,
       task: "",
       resumeSessionId: "antigravity-1",
+      attachments: [],
     }));
   });
 
@@ -1209,6 +1216,7 @@ describe("App", () => {
       updatedAt: string;
       archived: boolean;
       reviewPending: boolean;
+      attachmentPaths: string[];
     } | null = null;
     const bothProvidersEnabled = {
       ...settings,
@@ -1264,6 +1272,9 @@ describe("App", () => {
           stepsUsed: 0,
           autoApprove: Boolean(payload.autoApprove),
           useWorktree: Boolean(payload.useWorktree),
+          attachmentPaths: Array.isArray(payload.attachmentPaths)
+            ? payload.attachmentPaths.filter((path): path is string => typeof path === "string")
+            : [],
           workspaceLocked: false,
           status: "backlog",
           loopEnabled: true,
@@ -1289,6 +1300,9 @@ describe("App", () => {
             stepBudget: Number(payload.stepBudget),
             autoApprove: Boolean(payload.autoApprove),
             useWorktree: Boolean(payload.useWorktree),
+            attachmentPaths: Array.isArray(payload.attachmentPaths)
+              ? payload.attachmentPaths.filter((path): path is string => typeof path === "string")
+              : [],
           };
         }
         return task;
@@ -1332,6 +1346,9 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Auto-approve" }));
     expect(screen.getByRole("checkbox", { name: "Run in a new Git worktree" })).toHaveProperty("checked", false);
     fireEvent.click(screen.getByRole("checkbox", { name: "Run in a new Git worktree" }));
+    vi.mocked(open).mockResolvedValueOnce(["/tmp/素材 file.txt"]);
+    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await screen.findByText("/tmp/素材 file.txt");
     fireEvent.click(screen.getByRole("button", { name: "Create task" }));
 
     expect(await screen.findByRole("heading", { name: "Ship onboarding flow" })).toBeTruthy();
@@ -1351,9 +1368,11 @@ describe("App", () => {
       stepBudget: 6,
       autoApprove: true,
       useWorktree: true,
+      attachmentPaths: ["/tmp/素材 file.txt"],
     });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "gpt-5.6-sol");
+    expect(await screen.findByText("/tmp/素材 file.txt")).toBeTruthy();
     fireEvent.click(screen.getByRole("radio", { name: /Claude Code/ }));
     expect(screen.getByRole("combobox", { name: "Model" })).toHaveProperty("value", "auto");
     expect(screen.queryByRole("option", { name: "GPT-6.1 Terra" })).toBeNull();
@@ -1370,6 +1389,7 @@ describe("App", () => {
       stepBudget: 6,
       autoApprove: true,
       useWorktree: true,
+      attachmentPaths: ["/tmp/素材 file.txt"],
     }));
     const taskFilter = screen.getByRole("searchbox", { name: "Filter tasks" });
     fireEvent.change(taskFilter, { target: { value: "not in this task" } });
@@ -1426,6 +1446,7 @@ describe("App", () => {
       projectId: "/work/website",
       task: "Ship onboarding flow\n\nAdd the welcome and sign-in screens.",
       taskId: "task-1",
+      attachments: ["/tmp/素材 file.txt"],
     });
   });
 
@@ -2211,6 +2232,7 @@ describe("App", () => {
       provider,
       projectId: project.id,
       task: "Add the feature",
+      attachments: [],
     }));
   });
 
@@ -2345,11 +2367,12 @@ describe("App", () => {
       projectId: null,
       task: "",
       resumeSessionId: "session-to-resume",
+      attachments: [],
     }));
     expect(await screen.findByRole("button", { name: "Stop session" })).toBeEnabled();
   });
 
-  it("sends a chat message to a managed Copilot session", async () => {
+  it("sends a multiline chat message with an attachment when Enter is pressed", async () => {
     const session = {
       id: "managed-session",
       project: "demo",
@@ -2390,16 +2413,75 @@ describe("App", () => {
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Agent sessions" }));
     const input = await screen.findByRole("textbox", { name: "Message Copilot" });
+    expect(input.tagName).toBe("TEXTAREA");
     fireEvent.change(input, { target: { value: "What changed?" } });
-    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+    expect(fireEvent.keyDown(input, { key: "Enter", shiftKey: true })).toBe(true);
+    expect(invokeMock).not.toHaveBeenCalledWith("send_session_message", expect.anything());
+    fireEvent.change(input, { target: { value: "What changed?\nPlease explain." } });
+    vi.mocked(open).mockResolvedValueOnce(["/tmp/notes file.txt"]);
+    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await screen.findByText("/tmp/notes file.txt");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(invokeMock).not.toHaveBeenCalledWith("send_session_message", expect.anything());
+    fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("send_session_message", {
       sessionId: "managed-session",
-      message: "What changed?",
+      message: "What changed?\nPlease explain.",
+      attachments: ["/tmp/notes file.txt"],
     }));
     expect(await screen.findByText("What changed?")).toBeTruthy();
     expect(await screen.findByText("The session store is local.")).toBeTruthy();
     expect(screen.queryByText(/apt-status|gatePassed/)).toBeNull();
+    const compactTranscriptLines = document.querySelectorAll(".transcript:not(.full-transcript-body) .transcript-line");
+    expect(compactTranscriptLines[0]).toHaveTextContent("The session store is local.");
+    expect(compactTranscriptLines[0]).toHaveClass("active-line");
+    expect(compactTranscriptLines[1]).toHaveTextContent("What changed?");
+  });
+
+  it("shows an error and keeps the selected attachment when its path is unavailable", async () => {
+    const session = {
+      id: "managed-session",
+      project: "demo",
+      task: "Discuss the implementation",
+      branch: "main",
+      provider: "copilot",
+      status: "idle",
+      step: "Ready for your message",
+      elapsed: "2026-11-09 11:20:00",
+      tokens: "0.0k",
+      permissionMode: "plan",
+      managed: true,
+      lastEvent: "",
+      archived: false,
+    };
+    invokeMock.mockImplementation(async (command) => {
+      if (command === "get_current_username") return "Test User";
+      if (command === "list_projects") return [];
+      if (command === "load_settings") return settings;
+      if (command === "list_agent_sessions") return [session];
+      if (command === "get_pending_session_permission") return null;
+      if (command === "get_session_transcript") return [];
+      if (command === "send_session_message") {
+        throw new Error("Attached file is unavailable: /tmp/missing file.txt");
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent sessions" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Message Copilot" }), {
+      target: { value: "Review this file" },
+    });
+    vi.mocked(open).mockResolvedValueOnce(["/tmp/missing file.txt"]);
+    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    await screen.findByText("/tmp/missing file.txt");
+    fireEvent.click(screen.getByRole("button", { name: /Send/ }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Attached file is unavailable: /tmp/missing file.txt",
+    );
+    expect(screen.getByText("/tmp/missing file.txt")).toBeTruthy();
   });
 
   it("allows replying to a managed session waiting for user input", async () => {
@@ -2439,6 +2521,7 @@ describe("App", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("send_session_message", {
       sessionId: "waiting-session",
       message: "Use the simpler approach.",
+      attachments: [],
     }));
   });
 
@@ -2546,17 +2629,36 @@ describe("App", () => {
     expect(dialog.textContent).toContain("3 entries");
     expect(dialog.textContent).toContain("TOOL OUTPUT");
     expect(dialog.textContent).toContain("completed");
+    const transcriptLines = dialog.querySelectorAll(".full-transcript-body .transcript-line");
+    expect(transcriptLines[0]).toHaveTextContent("Latest summary message");
+    expect(transcriptLines[0]).toHaveClass("active-line");
+    expect(transcriptLines[1]).toHaveTextContent("Tool result tool-1");
+    expect(transcriptLines[2]).toHaveTextContent("Initial prompt from earlier");
     expect(screen.getByText("Tool result tool-1").closest(".transcript-line"))
       .toHaveClass("transcript-activity-line");
     expect(screen.getByText("Tool result tool-1").closest(".transcript-line"))
       .not.toHaveClass("activity-line");
 
     const filterInput = screen.getByRole("textbox", { name: "Filter transcript messages" });
-    fireEvent.change(filterInput, { target: { value: "Initial" } });
+    fireEvent.change(filterInput, { target: { value: "e" } });
     expect(dialog.textContent).toContain("Initial prompt from earlier");
-    expect(dialog.textContent).not.toContain("Latest summary message");
+    const filteredTranscriptLines = dialog.querySelectorAll(".full-transcript-body .transcript-line");
+    expect(filteredTranscriptLines).toHaveLength(3);
+    expect(filteredTranscriptLines[0]).toHaveTextContent("Latest summary message");
+    expect(filteredTranscriptLines[2]).toHaveTextContent("Initial prompt from earlier");
 
     fireEvent.change(filterInput, { target: { value: "" } });
+    const transcriptList = dialog.querySelector(".full-transcript-body") as HTMLDivElement;
+    Object.defineProperty(transcriptList, "scrollHeight", { configurable: true, value: 600 });
+    transcriptList.scrollTop = 500;
+    fireEvent.click(screen.getByRole("button", { name: "Jump to top" }));
+    expect(transcriptList.scrollTop).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringMatching(/Latest summary message[\s\S]*Initial prompt from earlier/),
+      );
+    });
     fireEvent.change(screen.getByRole("combobox", { name: "Filter transcript by type" }), {
       target: { value: "activity" },
     });
@@ -2564,12 +2666,6 @@ describe("App", () => {
     expect(dialog.textContent).not.toContain("Initial prompt from earlier");
     fireEvent.click(screen.getByText("Show details"));
     expect(dialog.textContent).toContain("Found 3 passing tests");
-    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
-    await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(
-        expect.stringContaining("TOOL OUTPUT · COMPLETED"),
-      );
-    });
     expect(writeText.mock.calls[0][0]).toContain("Found 3 passing tests");
 
     fireEvent.keyDown(window, { key: "Escape" });
@@ -2633,6 +2729,9 @@ describe("App", () => {
     expect(filteredOptions).toHaveLength(1);
     expect(filteredOptions[0].textContent).toContain("/compact");
 
+    expect(fireEvent.keyDown(input, { key: "Enter", shiftKey: true })).toBe(true);
+    expect(input.value).toBe("/co");
+    expect(invokeMock).not.toHaveBeenCalledWith("send_session_message", expect.anything());
     fireEvent.keyDown(input, { key: "Enter" });
     expect(input.value).toBe("/compact ");
     expect(screen.queryByRole("listbox", { name: "Slash commands" })).toBeNull();

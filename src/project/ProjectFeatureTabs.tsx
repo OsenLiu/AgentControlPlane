@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createPortal } from "react-dom";
 import type { Terminal as XTerm } from "@xterm/xterm";
+import { AttachmentPicker } from "../AttachmentPicker";
 import { OpenTaskInVSCodeButton } from "./OpenTaskInVSCodeButton";
 import { SlashCommand, SlashCommandMenu, useSlashCommandAutocomplete } from "../SlashCommandMenu";
 import "@xterm/xterm/css/xterm.css";
@@ -45,6 +46,7 @@ type ProjectTask = {
   updatedAt: string;
   archived: boolean;
   reviewPending: boolean;
+  attachmentPaths: string[];
 };
 
 const COPILOT_MODEL_GROUPS = [
@@ -518,6 +520,7 @@ export function ProjectTasksTab({
         projectId: project.id,
         task: `${task.title}\n\n${task.description}`.trim(),
         taskId: task.id,
+        attachments: task.attachmentPaths ?? [],
       });
       await loadTasks();
     } catch (startError) {
@@ -687,6 +690,7 @@ type ProjectTaskInput = {
   stepBudget: number;
   autoApprove: boolean;
   useWorktree: boolean;
+  attachmentPaths: string[];
   sourceUrl?: string;
   sourceKey?: string;
 };
@@ -851,6 +855,7 @@ function ProjectTaskDialog({
   const [stepBudget, setStepBudget] = useState(initial?.stepBudget ?? 30);
   const [autoApprove, setAutoApprove] = useState(initial?.autoApprove ?? false);
   const [useWorktree, setUseWorktree] = useState(initial?.useWorktree ?? false);
+  const [attachmentPaths, setAttachmentPaths] = useState(initial?.attachmentPaths ?? []);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -872,7 +877,7 @@ function ProjectTaskDialog({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (valid) onSave({ title, description, provider, mode, model, stepBudget, autoApprove, useWorktree, ...(source ?? {}) });
+    if (valid) onSave({ title, description, provider, mode, model, stepBudget, autoApprove, useWorktree, attachmentPaths, ...(source ?? {}) });
   }
 
   async function importJira() {
@@ -1090,6 +1095,14 @@ function ProjectTaskDialog({
               />
             </div>
           </label>
+          <div className="task-dialog-field">
+            <span>Attachments</span>
+            <AttachmentPicker
+              paths={attachmentPaths}
+              onChange={setAttachmentPaths}
+              disabled={saving || importingJira || Boolean(githubStage)}
+            />
+          </div>
           <div className="task-dialog-setting">
             <label htmlFor="project-task-mode">Mode</label>
             <TaskSettingHelp

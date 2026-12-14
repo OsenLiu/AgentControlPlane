@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     env, fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
@@ -67,6 +67,7 @@ pub(crate) struct ProjectTask {
     review_pending: bool,
     source_url: Option<String>,
     source_key: Option<String>,
+    attachment_paths: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -220,7 +221,8 @@ impl Drop for TerminalManager {
 pub(crate) fn initialize_schema(connection: &Connection) -> rusqlite::Result<()> {
     connection
         .execute_batch(
-            "CREATE TABLE IF NOT EXISTS project_tasks (
+            "PRAGMA foreign_keys = ON;
+         CREATE TABLE IF NOT EXISTS project_tasks (
            id TEXT PRIMARY KEY NOT NULL,
            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
            title TEXT NOT NULL,
@@ -447,6 +449,17 @@ pub(crate) fn initialize_schema(connection: &Connection) -> rusqlite::Result<()>
                 [],
             )
         })
+        .and_then(|_| {
+            connection.execute_batch(
+                "CREATE TABLE IF NOT EXISTS project_task_attachments (
+                   task_id TEXT NOT NULL REFERENCES project_tasks(id) ON DELETE CASCADE,
+                   position INTEGER NOT NULL,
+                   path TEXT NOT NULL,
+                   PRIMARY KEY(task_id, position),
+                   UNIQUE(task_id, path)
+                 );",
+            )
+        })
         .map(|_| ())
 }
 
@@ -515,7 +528,58 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectTask> {
         workspace_locked: row.get::<_, i64>(20)? != 0,
         source_url: row.get(21)?,
         source_key: row.get(22)?,
+        attachment_paths: Vec::new(),
     })
+}
+
+fn task_attachment_paths(connection: &Connection, task_id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut statement = connection.prepare(
+        "SELECT path FROM project_task_attachments WHERE task_id = ?1 ORDER BY position",
+    )?;
+    statement.query_map([task_id], |row| row.get(0))?.collect()
+}
+
+pub(crate) fn project_task_attachment_paths(
+    connection: &Connection,
+    task_id: &str,
+) -> Result<Vec<String>, String> {
+    let exists = connection
+        .query_row(
+            "SELECT 1 FROM project_tasks WHERE id = ?1",
+            [task_id],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|error| format!("Unable to read project task: {error}"))?
+        .is_some();
+    if !exists {
+        return Err("The task was not found.".to_owned());
+    }
+    task_attachment_paths(connection, task_id)
+        .map_err(|error| format!("Unable to read task attachments: {error}"))
+}
+
+fn replace_task_attachment_paths(
+    connection: &Connection,
+    task_id: &str,
+    paths: &[String],
+) -> rusqlite::Result<()> {
+    connection.execute(
+        "DELETE FROM project_task_attachments WHERE task_id = ?1",
+        [task_id],
+    )?;
+    let mut seen = HashSet::new();
+    for (position, path) in paths
+        .iter()
+        .filter(|path| seen.insert(path.as_str()))
+        .enumerate()
+    {
+        connection.execute(
+            "INSERT INTO project_task_attachments (task_id, position, path) VALUES (?1, ?2, ?3)",
+            params![task_id, position as i64, path],
+        )?;
+    }
+    Ok(())
 }
 
 fn list_tasks(connection: &Connection, project_id: &str) -> Result<Vec<ProjectTask>, String> {
@@ -547,15 +611,21 @@ fn list_tasks(connection: &Connection, project_id: &str) -> Result<Vec<ProjectTa
                       updated_at DESC",
         )
         .map_err(|error| format!("Unable to read project tasks: {error}"))?;
-    statement
+    let mut tasks = statement
         .query_map([project_id], task_from_row)
         .map_err(|error| format!("Unable to read project tasks: {error}"))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("Unable to decode project tasks: {error}"))
+        .map_err(|error| format!("Unable to decode project tasks: {error}"))?;
+    drop(statement);
+    for task in &mut tasks {
+        task.attachment_paths = task_attachment_paths(connection, &task.id)
+            .map_err(|error| format!("Unable to read task attachments: {error}"))?;
+    }
+    Ok(tasks)
 }
 
 fn task_by_id(connection: &Connection, task_id: &str) -> rusqlite::Result<ProjectTask> {
-    connection.query_row(
+    let mut task = connection.query_row(
         "SELECT id, project_id, title, description, provider, mode, model, step_budget, steps_used, auto_approve,
                 status, loop_enabled, origin, session_id,
                 COALESCE(
@@ -578,7 +648,9 @@ fn task_by_id(connection: &Connection, task_id: &str) -> rusqlite::Result<Projec
          FROM project_tasks WHERE id = ?1",
         [task_id],
         task_from_row,
-    )
+    )?;
+    task.attachment_paths = task_attachment_paths(connection, task_id)?;
+    Ok(task)
 }
 
 #[tauri::command]
@@ -637,6 +709,7 @@ pub(crate) fn create_project_task(
     step_budget: i64,
     auto_approve: bool,
     use_worktree: bool,
+    attachment_paths: Vec<String>,
     source_url: Option<String>,
     source_key: Option<String>,
     database: State<'_, Database>,
@@ -665,12 +738,15 @@ pub(crate) fn create_project_task(
         return Err("A task source URL is required with its source key.".to_owned());
     }
     let id = new_id("task");
-    let connection = database
+    let mut connection = database
         .0
         .lock()
         .map_err(|_| "Project database is unavailable.".to_owned())?;
     ensure_project_exists(&connection, &project_id)?;
-    connection
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("Unable to start project task transaction: {error}"))?;
+    transaction
         .execute(
             "INSERT INTO project_tasks (id, project_id, title, description, provider, mode, model, step_budget, auto_approve, use_worktree, source_url, source_key)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
@@ -681,6 +757,11 @@ pub(crate) fn create_project_task(
                 "A task imported from this issue already exists in this project.".to_owned(),
             _ => format!("Unable to create project task: {error}"),
         })?;
+    replace_task_attachment_paths(&transaction, &id, &attachment_paths)
+        .map_err(|error| format!("Unable to save task attachments: {error}"))?;
+    transaction
+        .commit()
+        .map_err(|error| format!("Unable to save project task: {error}"))?;
     task_by_id(&connection, &id)
         .map_err(|error| format!("Unable to read the new project task: {error}"))
 }
@@ -731,6 +812,7 @@ pub(crate) fn update_project_task(
     step_budget: i64,
     auto_approve: bool,
     use_worktree: bool,
+    attachment_paths: Vec<String>,
     database: State<'_, Database>,
 ) -> Result<ProjectTask, String> {
     let title = title.trim();
@@ -749,11 +831,14 @@ pub(crate) fn update_project_task(
     let model = validate_task_model(&model)?;
     validate_task_step_budget(step_budget)?;
 
-    let connection = database
+    let mut connection = database
         .0
         .lock()
         .map_err(|_| "Project database is unavailable.".to_owned())?;
-    let changed = connection
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("Unable to start project task transaction: {error}"))?;
+    let changed = transaction
         .execute(
             "UPDATE project_tasks
              SET title = ?1, description = ?2, provider = ?3, mode = ?4, model = ?5,
@@ -778,6 +863,11 @@ pub(crate) fn update_project_task(
     if changed == 0 {
         return Err("The task was not found in this project.".to_owned());
     }
+    replace_task_attachment_paths(&transaction, &task_id, &attachment_paths)
+        .map_err(|error| format!("Unable to save task attachments: {error}"))?;
+    transaction
+        .commit()
+        .map_err(|error| format!("Unable to save project task: {error}"))?;
     task_by_id(&connection, &task_id)
         .map_err(|error| format!("Unable to read the updated project task: {error}"))
 }
@@ -2718,6 +2808,64 @@ mod tests {
                 .source_key,
             None
         );
+    }
+
+    #[test]
+    fn project_task_attachment_paths_persist_in_order_and_update() {
+        let connection = Connection::open_in_memory().expect("in-memory database");
+        connection
+            .execute_batch(
+                "CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL);
+                 CREATE TABLE agent_sessions (
+                   id TEXT PRIMARY KEY, project_id TEXT NOT NULL, status TEXT, current_step TEXT,
+                   worktree_path TEXT
+                 );
+                 INSERT INTO projects (id, path) VALUES ('project-1', '/tmp/project-1');",
+            )
+            .expect("core schema");
+        initialize_schema(&connection).expect("feature schema");
+        connection
+            .execute(
+                "INSERT INTO project_tasks (id, project_id, title)
+                 VALUES ('task-1', 'project-1', 'Ship the feature')",
+                [],
+            )
+            .expect("task row");
+
+        let selected = vec![
+            "/tmp/first file.txt".to_owned(),
+            "/tmp/素材.png".to_owned(),
+            "/tmp/first file.txt".to_owned(),
+        ];
+        replace_task_attachment_paths(&connection, "task-1", &selected)
+            .expect("save task attachments");
+        let task = task_by_id(&connection, "task-1").expect("task readback");
+        assert_eq!(
+            task.attachment_paths,
+            ["/tmp/first file.txt", "/tmp/素材.png"]
+        );
+        assert_eq!(
+            list_tasks(&connection, "project-1").expect("task list")[0].attachment_paths,
+            task.attachment_paths
+        );
+
+        replace_task_attachment_paths(&connection, "task-1", &["/tmp/replacement.txt".to_owned()])
+            .expect("replace task attachments");
+        assert_eq!(
+            project_task_attachment_paths(&connection, "task-1").expect("updated attachments"),
+            ["/tmp/replacement.txt"]
+        );
+        connection
+            .execute("DELETE FROM project_tasks WHERE id = 'task-1'", [])
+            .expect("delete task");
+        let remaining_attachments: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM project_task_attachments WHERE task_id = 'task-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count cascading attachments");
+        assert_eq!(remaining_attachments, 0);
     }
 
     #[test]

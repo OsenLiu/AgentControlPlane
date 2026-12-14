@@ -1389,6 +1389,16 @@ pub(crate) fn start_acp_session_blocking(
     let provider_id = provider.id();
     let short_name = provider.short_name();
     let mut task = task.trim().to_owned();
+    if let Some(task_id) = task_id.as_deref() {
+        let attachments = {
+            let connection = database
+                .0
+                .lock()
+                .map_err(|_| "Project database is unavailable.".to_owned())?;
+            crate::project_features::project_task_attachment_paths(&connection, task_id)?
+        };
+        task = crate::format_attached_files(&task, &attachments)?;
+    }
     if let Some(resume_session_id) = resume_session_id.as_deref() {
         if processes
             .0

@@ -5,6 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, onAction, requestPermission } from "@tauri-apps/plugin-notification";
 import appMetadata from "../package.json";
+import { AttachmentPicker } from "./AttachmentPicker";
 import { OpenTaskInVSCodeButton } from "./project/OpenTaskInVSCodeButton";
 import {
   ProjectDependenciesTab,
@@ -661,6 +662,7 @@ function AgentSessionsView({
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState(projectId ?? "");
   const [task, setTask] = useState("");
+  const [taskAttachments, setTaskAttachments] = useState<string[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<AgentProvider | null>(null);
   const [starting, setStarting] = useState(false);
   const [resuming, setResuming] = useState(false);
@@ -678,9 +680,10 @@ function AgentSessionsView({
   const fullTranscriptOpenRef = useRef(false);
   const fullTranscriptListRef = useRef<HTMLDivElement | null>(null);
   const [messageDraft, setMessageDraft] = useState("");
+  const [messageAttachments, setMessageAttachments] = useState<string[]>([]);
   const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
   const [providerSlashCommands, setProviderSlashCommands] = useState<SlashCommand[]>([]);
-  const replyInputRef = useRef<HTMLInputElement | null>(null);
+  const replyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const taskPromptRef = useRef<HTMLTextAreaElement | null>(null);
   const [permissionRequest, setPermissionRequest] = useState<PermissionRequest | null>(null);
   const [archivedView, setArchivedView] = useState(initialArchived);
@@ -735,6 +738,7 @@ function AgentSessionsView({
         rows={3}
       />
     </div>
+    <AttachmentPicker paths={taskAttachments} onChange={setTaskAttachments} disabled={starting} />
   </>;
   const selectedSessionProviderName = selectedSession?.provider === "copilot"
     ? "Copilot"
@@ -762,10 +766,12 @@ function AgentSessionsView({
   });
   const visibleTranscript = transcript
     .map((message) => ({ ...message, content: getTranscriptDisplayContent(message) }))
-    .filter((message) => message.role !== "assistant" || message.content.length > 0);
+    .filter((message) => message.role !== "assistant" || message.content.length > 0)
+    .reverse();
   const visibleFullTranscript = fullTranscript
     .map((message) => ({ ...message, content: getTranscriptDisplayContent(message) }))
-    .filter((message) => message.role !== "assistant" || message.content.length > 0);
+    .filter((message) => message.role !== "assistant" || message.content.length > 0)
+    .reverse();
   const normalizedFullTranscriptQuery = fullTranscriptQuery.trim().toLowerCase();
   const filteredFullTranscript = normalizedFullTranscriptQuery
     ? visibleFullTranscript.filter((message) => {
@@ -830,6 +836,7 @@ function AgentSessionsView({
     setFullTranscriptQuery("");
     setFullTranscriptTypeFilter("all");
     setCopiedTranscript(false);
+    setMessageAttachments([]);
     if (!selectedSession) {
       setTranscript([]);
       return;
@@ -981,10 +988,10 @@ function AgentSessionsView({
     }
   }
 
-  function jumpToFullTranscriptBottom() {
+  function jumpToFullTranscriptTop() {
     const container = fullTranscriptListRef.current;
     if (!container) return;
-    container.scrollTop = container.scrollHeight;
+    container.scrollTop = 0;
   }
 
   async function refreshSessions() {
@@ -1042,6 +1049,7 @@ function AgentSessionsView({
         projectId: null,
         task: "",
         resumeSessionId: selectedSession.id,
+        attachments: [],
       });
       setArchivedView(false);
       await loadSessions(false);
@@ -1062,8 +1070,10 @@ function AgentSessionsView({
         provider: activeProvider,
         projectId: selectedProjectId,
         task: task.trim(),
+        attachments: taskAttachments,
       });
       setTask("");
+      setTaskAttachments([]);
       await loadSessions();
     } catch (reason) {
       setLoadError(reason instanceof Error ? reason.message : String(reason));
@@ -1081,8 +1091,10 @@ function AgentSessionsView({
       await invoke("send_session_message", {
         sessionId: selectedSession.id,
         message: messageDraft,
+        attachments: messageAttachments,
       });
       setMessageDraft("");
+      setMessageAttachments([]);
       await loadTranscript(selectedSession.id);
       await loadSessions();
     } catch (reason) {
@@ -1235,12 +1247,12 @@ function AgentSessionsView({
           <div className="transcript" style={{ "--transcript-font-size": `${transcriptFontSize}px` } as CSSProperties}>
             {visibleTranscript.length === 0 && <div className="transcript-line active-line"><time>{formatLocalTimestamp(selectedSession.elapsed)}</time><div><span className="transcript-label agent-label">{selectedSession.provider.toUpperCase()}</span><p>{selectedSession.lastEvent || "No transcript events have been recorded."}</p><span className="typing-indicator"><i /><i /><i /> {selectedSession.status === "running" ? "Working" : "Idle"}</span></div></div>}
             {visibleTranscript.map((message, index) => (
-              <div className={`transcript-line ${index === visibleTranscript.length - 1 ? "active-line" : ""}`} key={`${message.timestamp}-${index}`}>
+              <div className={`transcript-line ${index === 0 ? "active-line" : ""}`} key={`${message.timestamp}-${index}`}>
                 <time>{formatLocalTimestamp(message.timestamp)}</time>
                 <div>
                   <span className={`transcript-label ${message.role === "user" ? "user-label" : "agent-label"}`}>{message.role === "user" ? "YOU" : selectedSession.provider.toUpperCase()}</span>
                   <p>{message.content}</p>
-                  {index === visibleTranscript.length - 1 && selectedSession.status === "running" && <span className="typing-indicator"><i /><i /><i /> Working</span>}
+                  {index === 0 && selectedSession.status === "running" && <span className="typing-indicator"><i /><i /><i /> Working</span>}
                 </div>
               </div>
             ))}
@@ -1264,16 +1276,25 @@ function AgentSessionsView({
                 onHover={chatSlash.setActiveIndex}
               />
               <form className="reply-row" onSubmit={sendMessage}>
-                <input
+                <textarea
                   ref={replyInputRef}
                   value={messageDraft}
                   onChange={(event) => chatSlash.handleChange(event.currentTarget.value)}
-                  onKeyDown={chatSlash.handleKeyDown}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+                    if (event.key === "Enter" && event.shiftKey) return;
+                    chatSlash.handleKeyDown(event);
+                    if (event.key === "Enter" && !event.defaultPrevented && !event.ctrlKey && !event.altKey && !event.metaKey) {
+                      event.preventDefault();
+                      if (!chatInputDisabled && messageDraft.trim()) event.currentTarget.form?.requestSubmit();
+                    }
+                  }}
                   disabled={chatInputDisabled}
                   placeholder={selectedSession.managed ? selectedSession.status === "waiting" ? `Reply to ${selectedSessionProviderName}…` : `Message ${selectedSessionProviderName}…` : "This session is read only"}
                   aria-label={`Message ${selectedSessionProviderName}`}
                   aria-expanded={chatSlash.isOpen}
                   aria-autocomplete="list"
+                  rows={3}
                 />
                 <button
                   className="primary-button"
@@ -1283,6 +1304,8 @@ function AgentSessionsView({
                   {sendingMessage ? "Sending…" : "Send"} <span>↗</span>
                 </button>
               </form>
+              <span className="reply-hint">Enter to send · Shift+Enter for a new line</span>
+              <AttachmentPicker paths={messageAttachments} onChange={setMessageAttachments} disabled={chatInputDisabled} />
             </div>
             <div className="control-actions">
               <button
@@ -1353,10 +1376,10 @@ function AgentSessionsView({
                 <button
                   type="button"
                   className="secondary-button"
-                  onClick={jumpToFullTranscriptBottom}
+                  onClick={jumpToFullTranscriptTop}
                   disabled={filteredFullTranscriptByType.length === 0}
                 >
-                  Jump to bottom
+                  Jump to top
                 </button>
                 <button
                   type="button"
@@ -1396,7 +1419,7 @@ function AgentSessionsView({
               )}
               {filteredFullTranscriptByType.map((message, index) => (
                 <div
-                  className={`transcript-line ${message.role === "activity" ? "transcript-activity-line" : ""} ${index === filteredFullTranscriptByType.length - 1 ? "active-line" : ""}`}
+                  className={`transcript-line ${message.role === "activity" ? "transcript-activity-line" : ""} ${index === 0 ? "active-line" : ""}`}
                   key={`full-${message.timestamp}-${message.eventType ?? message.role}-${index}`}
                 >
                   <time>{formatLocalTimestamp(message.timestamp)}</time>
@@ -1418,7 +1441,7 @@ function AgentSessionsView({
                         <pre>{message.details}</pre>
                       </details>
                     )}
-                    {index === filteredFullTranscriptByType.length - 1 && message.role !== "activity" && selectedSession.status === "running" && (
+                    {index === 0 && message.role !== "activity" && selectedSession.status === "running" && (
                       <span className="typing-indicator"><i /><i /><i /> Working</span>
                     )}
                   </div>

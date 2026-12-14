@@ -21,7 +21,8 @@ in.
   token stored in the OS credential vault. The issue's source is recorded,
   duplicate imports within a project are blocked, and comments are not imported.
 - **Live session supervision** — follow streaming transcripts, inspect session
-  state, and resume conversations.
+  state, and resume conversations. In chat, press Enter to send or Shift+Enter
+  to start a new line; Enter selects a slash command while its menu is open.
 - **Human-in-the-loop controls** — review permission requests and failed
   sessions in the attention inbox, then choose how to proceed.
 - **Native system notifications** — get alerted when an agent needs attention
