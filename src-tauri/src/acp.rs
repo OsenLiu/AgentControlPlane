@@ -556,7 +556,9 @@ fn acp_request_with_options(
                     if let Ok(mut pending) = control.pending.lock() {
                         pending.remove(&id);
                     }
-                    return Err(format!("{short_name} exited before responding to {method}."));
+                    return Err(format!(
+                        "{short_name} exited before responding to {method}."
+                    ));
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if control.stop_requested.load(Ordering::Relaxed) {
@@ -684,15 +686,16 @@ pub(crate) fn resolve_acp_plan_mode_rpc(
                 if category != Some("mode") && id != "mode" {
                     return None;
                 }
-                let has_plan = option
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .is_some_and(|values| {
-                        values.iter().any(|entry| {
-                            entry.get("value").and_then(Value::as_str) == Some("plan")
-                                || entry.get("id").and_then(Value::as_str) == Some("plan")
-                        })
-                    });
+                let has_plan =
+                    option
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .is_some_and(|values| {
+                            values.iter().any(|entry| {
+                                entry.get("value").and_then(Value::as_str) == Some("plan")
+                                    || entry.get("id").and_then(Value::as_str) == Some("plan")
+                            })
+                        });
                 has_plan.then_some(id)
             })
         })?;
@@ -1069,7 +1072,8 @@ fn spawn_acp_process(
                     step: Some("Waiting for permission".to_owned()),
                     last_event: Some(permission.title.clone()),
                 };
-                let _ = persist_acp_observation(provider, &database, &reader_session_id, &observation);
+                let _ =
+                    persist_acp_observation(provider, &database, &reader_session_id, &observation);
                 if permission.options.is_empty() {
                     let _ = send_acp_message(
                         provider,
@@ -1268,7 +1272,9 @@ pub(crate) fn send_acp_session_message(
     let short_name = provider.short_name();
     let message = message.trim();
     if message.is_empty() {
-        return Err(format!("Enter a message before sending it to {short_name}."));
+        return Err(format!(
+            "Enter a message before sending it to {short_name}."
+        ));
     }
     if message.len() > 16_000 {
         return Err("Messages must be 16,000 bytes or fewer.".to_owned());
@@ -1445,9 +1451,13 @@ pub(crate) fn start_acp_session_blocking(
                         ))
                     },
                 )
-                .map_err(|error| format!("Unable to find {short_name} session to resume: {error}"))?;
+                .map_err(|error| {
+                    format!("Unable to find {short_name} session to resume: {error}")
+                })?;
             let external_id = external_id.ok_or_else(|| {
-                format!("{short_name} did not return a session ID, so this session cannot be resumed.")
+                format!(
+                    "{short_name} did not return a session ID, so this session cannot be resumed."
+                )
             })?;
             if task.is_empty() {
                 task = stored_task;
@@ -1722,13 +1732,12 @@ pub(crate) fn start_acp_session_blocking(
     };
 
     let session_result = if let Some(external_id) = resume_external_id.as_deref() {
-        let resume_method = if provider == AcpProvider::Antigravity
-            && supports_session_resume(&initialization)
-        {
-            "session/resume"
-        } else {
-            "session/load"
-        };
+        let resume_method =
+            if provider == AcpProvider::Antigravity && supports_session_resume(&initialization) {
+                "session/resume"
+            } else {
+                "session/load"
+            };
         if resume_method == "session/load" {
             control.replaying_history.store(true, Ordering::Relaxed);
         }
@@ -1832,8 +1841,9 @@ pub(crate) fn start_acp_session_blocking(
                         "Unable to configure Antigravity plan mode",
                         &error,
                     )?;
-                    reset_task_after_start_failure(&database, task_id.as_deref())
-                        .map_err(|cleanup_error| format!("{error}; additionally, {cleanup_error}"))?;
+                    reset_task_after_start_failure(&database, task_id.as_deref()).map_err(
+                        |cleanup_error| format!("{error}; additionally, {cleanup_error}"),
+                    )?;
                     return Err(error);
                 }
             }
@@ -1940,8 +1950,9 @@ pub(crate) fn run_antigravity_draft_prompt(prompt: &str) -> Result<String, Strin
             .unwrap_or_default()
             .as_nanos()
     ));
-    fs::create_dir_all(&temp_dir)
-        .map_err(|error| format!("Unable to prepare isolated workspace for Antigravity: {error}"))?;
+    fs::create_dir_all(&temp_dir).map_err(|error| {
+        format!("Unable to prepare isolated workspace for Antigravity: {error}")
+    })?;
     let _guard = TempDirGuard(temp_dir.clone());
 
     let (mut command, executable) = antigravity_command()?;
@@ -1981,7 +1992,10 @@ pub(crate) fn run_antigravity_draft_prompt(prompt: &str) -> Result<String, Strin
     let writer_thread = thread::spawn(move || {
         let mut writer = std::io::BufWriter::new(stdin);
         for line in input_rx {
-            if writeln!(writer, "{line}").and_then(|_| writer.flush()).is_err() {
+            if writeln!(writer, "{line}")
+                .and_then(|_| writer.flush())
+                .is_err()
+            {
                 break;
             }
         }
@@ -2251,8 +2265,8 @@ mod tests {
                 }
             }
         });
-        let activity = acp_activity_from_message(AcpProvider::Antigravity, &plan)
-            .expect("plan activity");
+        let activity =
+            acp_activity_from_message(AcpProvider::Antigravity, &plan).expect("plan activity");
         assert_eq!(activity.event_type, "plan");
         assert_eq!(activity.label, "Implementation steps");
         assert_eq!(activity.status, "updated");

@@ -786,9 +786,7 @@ fn validate_task_mode(mode: &str) -> Result<&str, String> {
 fn validate_task_model(model: &str) -> Result<&str, String> {
     let model = model.trim();
     if model.is_empty() || model.len() > 120 || model.starts_with('-') {
-        return Err(
-            "Choose Auto or enter a valid model ID (up to 120 characters).".to_owned(),
-        );
+        return Err("Choose Auto or enter a valid model ID (up to 120 characters).".to_owned());
     }
     Ok(model)
 }
@@ -1074,7 +1072,7 @@ pub(crate) fn finish_project_task_session(
     if !success {
         connection
             .execute(
-                "UPDATE project_tasks SET status = 'backlog', session_id = NULL,
+                "UPDATE project_tasks SET status = 'backlog',
                           updated_at = CURRENT_TIMESTAMP
                  WHERE id = ?1",
                 [&task_id],
@@ -3090,7 +3088,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .expect("read reset task");
-        assert_eq!(task_state, (None, 1, 1));
+        assert_eq!(task_state, (Some("session-1".to_owned()), 1, 1));
         let worktree_path: String = connection
             .query_row(
                 "SELECT worktree_path FROM agent_sessions WHERE id = 'session-1'",
@@ -3278,7 +3276,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .expect("retry status");
-        assert_eq!(retry, ("backlog".to_owned(), None));
+        assert_eq!(retry, ("backlog".to_owned(), Some("session-2".to_owned())));
     }
 
     #[test]
@@ -3345,8 +3343,11 @@ mod tests {
 
         let (parent_worktree_path, parent_branch) =
             prepare_task_worktree(&repository, "task-parent").expect("create parent worktree");
-        fs::write(parent_worktree_path.join("parent-work.txt"), "from parent\n")
-            .expect("write parent worktree marker");
+        fs::write(
+            parent_worktree_path.join("parent-work.txt"),
+            "from parent\n",
+        )
+        .expect("write parent worktree marker");
         let parent_worktree_str = parent_worktree_path.to_string_lossy().into_owned();
 
         let connection = Connection::open_in_memory().expect("in-memory database");
@@ -3431,7 +3432,9 @@ mod tests {
         initialize_test_repository(&repository, None);
         initialize_test_repository(&unrelated, None);
 
-        let missing_path = temporary_root.join("project-worktrees").join("missing-task");
+        let missing_path = temporary_root
+            .join("project-worktrees")
+            .join("missing-task");
         let missing_error = prepare_task_worktree_for_task(
             &repository,
             "task-followup",

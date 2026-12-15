@@ -2436,7 +2436,11 @@ pub(crate) fn handle_project_task_turn(
     }
 }
 
-pub(crate) fn fail_project_task(database: &Arc<Mutex<Connection>>, session_id: &str, app: &tauri::AppHandle) {
+pub(crate) fn fail_project_task(
+    database: &Arc<Mutex<Connection>>,
+    session_id: &str,
+    app: &tauri::AppHandle,
+) {
     let result = (|| -> Result<Option<TaskResultNotificationEvent>, String> {
         let connection = database
             .lock()
@@ -3202,42 +3206,41 @@ fn start_claude_code_session_blocking(
             )
             .map_err(|error| format!("Unable to find project for Claude Code session: {error}"))?
     };
-    let (permission_mode, model, use_worktree, task_worktree_path) = if let Some(task_id) =
-        task_id.as_deref()
-    {
-        let connection = database
-            .0
-            .lock()
-            .map_err(|_| "Project database is unavailable.".to_owned())?;
-        let (provider, mode, model, use_worktree, task_worktree_path): (
-            String,
-            String,
-            String,
-            bool,
-            Option<String>,
-        ) = connection
-            .query_row(
-                "SELECT provider, mode, model, use_worktree, worktree_path FROM project_tasks
+    let (permission_mode, model, use_worktree, task_worktree_path) =
+        if let Some(task_id) = task_id.as_deref() {
+            let connection = database
+                .0
+                .lock()
+                .map_err(|_| "Project database is unavailable.".to_owned())?;
+            let (provider, mode, model, use_worktree, task_worktree_path): (
+                String,
+                String,
+                String,
+                bool,
+                Option<String>,
+            ) = connection
+                .query_row(
+                    "SELECT provider, mode, model, use_worktree, worktree_path FROM project_tasks
                  WHERE id = ?1 AND project_id = ?2",
-                params![task_id, project_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get::<_, i64>(3)? != 0,
-                        row.get(4)?,
-                    ))
-                },
-            )
-            .map_err(|error| format!("Unable to read project task settings: {error}"))?;
-        if provider != "claudeCode" {
-            return Err("The task is assigned to a different agent.".to_owned());
-        }
-        (mode, model, use_worktree, task_worktree_path)
-    } else {
-        ("plan".to_owned(), "auto".to_owned(), false, None)
-    };
+                    params![task_id, project_id],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get::<_, i64>(3)? != 0,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+                .map_err(|error| format!("Unable to read project task settings: {error}"))?;
+            if provider != "claudeCode" {
+                return Err("The task is assigned to a different agent.".to_owned());
+            }
+            (mode, model, use_worktree, task_worktree_path)
+        } else {
+            ("plan".to_owned(), "auto".to_owned(), false, None)
+        };
     let mut worktree_path = None;
     if allow_agent_tasks {
         task.push_str(
@@ -3546,7 +3549,12 @@ fn start_claude_turn(
                 external_id = Some(id);
             }
             if let Some(commands) = observation.slash_commands {
-                update_session_slash_commands(&reader_app, &reader_session_id, "claudeCode", commands);
+                update_session_slash_commands(
+                    &reader_app,
+                    &reader_session_id,
+                    "claudeCode",
+                    commands,
+                );
             }
             if let Some(step) = observation.step {
                 let _ = update_session_status(
