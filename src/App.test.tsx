@@ -2797,4 +2797,185 @@ describe("App", () => {
     fireEvent.keyDown(brief, { key: "Tab" });
     expect(brief.value).toBe("First line\n/review ");
   });
+
+  it("renders rich markdown, attachment chips, per-message actions, collapse, and live activity toggle in session transcripts", async () => {
+    const longLines = Array.from({ length: 18 }, (_, i) => `Detail line ${i + 1}`).join("\n");
+    const session = {
+      id: "rich-chat-session",
+      project: "AgentControlPlane",
+      task: "Upgrade session chat messages",
+      branch: "main",
+      provider: "claudeCode",
+      status: "completed",
+      step: "Completed",
+      elapsed: "2026-11-12 10:05:00",
+      tokens: "420",
+      permissionMode: "Auto-approve",
+      managed: true,
+      lastEvent: "Done",
+      archived: false,
+    };
+    const otherSession = {
+      ...session,
+      id: "other-session",
+      task: "Other session",
+    };
+    const userMarkdown = '## Request\n\nPlease check **auth**\n\nAttached files:\n- "/tmp/notes file.txt"';
+    const assistantMarkdown = `### Done\n\nUpdated **handler**:\n\n\`\`\`ts\nconst ok = true;\n\`\`\`\n\n${longLines}`;
+    const previewTranscript = [
+      { role: "user", content: userMarkdown, timestamp: "2026-11-12 10:00:00" },
+      { role: "assistant", content: assistantMarkdown, timestamp: "2026-11-12 10:01:00" },
+    ];
+    const fullTranscript = [
+      { role: "user", content: userMarkdown, timestamp: "2026-11-12 10:00:00" },
+      {
+        role: "activity",
+        eventType: "tool_call",
+        status: "completed",
+        content: "Ran vitest suite",
+        details: "71 passed",
+        timestamp: "2026-11-12 10:00:30",
+      },
+      { role: "assistant", content: assistantMarkdown, timestamp: "2026-11-12 10:01:00" },
+    ];
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "list_projects") return [];
+      if (command === "load_settings") return settings;
+      if (command === "list_agent_sessions") return [session, otherSession];
+      if (command === "get_pending_session_permission") return null;
+      if (command === "get_session_slash_commands") return [];
+      if (command === "get_provider_slash_commands") return [];
+      if (command === "get_session_transcript") {
+        const payload = args as { sessionId?: string; full?: boolean } | undefined;
+        if (payload?.sessionId === "other-session") {
+          return [{ role: "assistant", content: "Other reply", timestamp: "2026-11-12 10:02:00" }];
+        }
+        return payload?.full ? fullTranscript : previewTranscript;
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const { container } = render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent sessions" }));
+
+    const liveTranscript = await waitFor(() => {
+      const el = container.querySelector(".transcript:not(.full-transcript-body)");
+      expect(el?.querySelectorAll(".transcript-line")).toHaveLength(2);
+      return el as HTMLDivElement;
+    });
+
+    // Default live transcript calls get_session_transcript with { sessionId } only.
+    expect(invokeMock).toHaveBeenCalledWith("get_session_transcript", {
+      sessionId: "rich-chat-session",
+    });
+    expect(invokeMock).not.toHaveBeenCalledWith("get_session_transcript", {
+      sessionId: "rich-chat-session",
+      full: true,
+    });
+
+    const liveLines = liveTranscript.querySelectorAll(".transcript-line");
+    expect(liveLines[0]).toHaveClass("transcript-assistant-line", "active-line");
+    expect(liveLines[1]).toHaveClass("transcript-user-line");
+
+    // Structured Markdown for assistant & user, syntax-highlighted code block, attachment chip.
+    expect(within(liveLines[0] as HTMLElement).getByRole("heading", { level: 3, name: "Done" })).toBeTruthy();
+    expect(liveLines[0].querySelector(".transcript-code-lang")?.textContent).toBe("ts");
+    expect(liveLines[0].querySelector("code.hljs")).toBeTruthy();
+    expect(within(liveLines[1] as HTMLElement).getByRole("heading", { level: 2, name: "Request" })).toBeTruthy();
+    const chip = liveLines[1].querySelector(".transcript-attachment-chip");
+    expect(chip?.textContent).toBe("notes file.txt");
+    expect(chip?.getAttribute("title")).toBe("/tmp/notes file.txt");
+
+    // Long message collapses in Live transcript.
+    const showMoreBtn = within(liveLines[0] as HTMLElement).getByRole("button", { name: "Show more" });
+    expect(showMoreBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(showMoreBtn);
+    expect(within(liveLines[0] as HTMLElement).getByRole("button", { name: "Show less" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+
+    // Per-message raw toggle & copy in Live transcript.
+    const userRawBtn = within(liveLines[1] as HTMLElement).getByRole("button", { name: "Toggle raw message" });
+    fireEvent.click(userRawBtn);
+    expect(liveLines[1].querySelector("pre.transcript-raw")?.textContent).toBe(userMarkdown);
+    fireEvent.click(userRawBtn);
+    fireEvent.click(within(liveLines[1] as HTMLElement).getByRole("button", { name: "Copy message" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(userMarkdown));
+
+    // Opt-in inline activity toggle in Live transcript.
+    const activityToggle = screen.getByRole("button", { name: "Show activity" });
+    expect(activityToggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(activityToggle);
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("get_session_transcript", {
+        sessionId: "rich-chat-session",
+        full: true,
+      });
+    });
+    await waitFor(() => {
+      expect(liveTranscript.querySelectorAll(".transcript-line")).toHaveLength(3);
+    });
+    const activityRow = liveTranscript.querySelector(".transcript-activity-line");
+    expect(activityRow).toBeTruthy();
+    expect(activityRow).not.toHaveClass("activity-line");
+    expect(activityRow?.textContent).toContain("TOOL CALL");
+    expect(activityRow?.textContent).toContain("Ran vitest suite");
+    expect(screen.getByRole("button", { name: "Hide activity" })).toHaveAttribute("aria-pressed", "true");
+
+    // agent-session-updated refreshes inline activity while Show activity is enabled.
+    invokeMock.mockClear();
+    act(() => {
+      testNotificationEvents.handlers.get("agent-session-updated")?.({
+        payload: "rich-chat-session",
+      });
+    });
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("get_session_transcript", {
+        sessionId: "rich-chat-session",
+        full: true,
+      });
+    });
+
+    // Open full transcript modal: uncollapsed, structured markdown, unique toolbar Copy button.
+    fireEvent.click(screen.getByRole("button", { name: /Open full transcript/i }));
+    const dialog = await screen.findByRole("dialog", { name: "Upgrade session chat messages" });
+    const fullLines = dialog.querySelectorAll(".full-transcript-body .transcript-line");
+    expect(fullLines).toHaveLength(3);
+    expect(fullLines[0]).toHaveClass("transcript-assistant-line", "active-line");
+    expect(fullLines[1]).toHaveClass("transcript-activity-line");
+    expect(fullLines[2]).toHaveClass("transcript-user-line");
+    expect(within(dialog).queryByRole("button", { name: /Show (more|less)/ })).toBeNull();
+    expect(within(fullLines[0] as HTMLElement).getByRole("heading", { level: 3, name: "Done" })).toBeTruthy();
+
+    writeText.mockClear();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(1);
+    });
+    const copiedAll = writeText.mock.calls[0][0] as string;
+    expect(copiedAll).toContain("const ok = true;");
+    expect(copiedAll).toContain("Ran vitest suite");
+    expect(copiedAll).toContain('"/tmp/notes file.txt"');
+    expect(copiedAll).not.toContain("Copy code");
+
+    fireEvent.click(screen.getByRole("button", { name: "Close full transcript" }));
+
+    // Switching sessions resets Show activity back to false and calls default { sessionId } only.
+    invokeMock.mockClear();
+    fireEvent.click(screen.getByText("Other session"));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("get_session_transcript", {
+        sessionId: "other-session",
+      });
+    });
+    expect(screen.getByRole("button", { name: "Show activity" })).toHaveAttribute("aria-pressed", "false");
+  });
 });

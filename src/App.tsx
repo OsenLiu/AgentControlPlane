@@ -24,6 +24,12 @@ import {
   SessionStatusIcon,
 } from "./SessionStatusIcon";
 import { SlashCommand, SlashCommandMenu, useSlashCommandAutocomplete } from "./SlashCommandMenu";
+import { TranscriptMessageBody } from "./TranscriptMessageBody";
+import {
+  getTranscriptDisplayContent,
+  stripTaskCompletionProtocol,
+  TranscriptMessage,
+} from "./transcriptFormat";
 import "./App.css";
 
 export function getGreetingForLocalTime(date: Date): string {
@@ -142,29 +148,6 @@ type AgentSession = {
   taskId?: string | null;
   worktreePath?: string | null;
 };
-
-type TranscriptMessage = {
-  role: "user" | "assistant" | "activity";
-  content: string;
-  timestamp: string;
-  eventType?: string;
-  status?: string;
-  details?: string;
-};
-
-function stripTaskCompletionProtocol(content: string): string {
-  return content.replace(
-    /\n\n# Task completion protocol\nEnd your response with one fenced apt-status JSON block\.[\s\S]*$/,
-    "",
-  );
-}
-
-function getTranscriptDisplayContent(message: TranscriptMessage): string {
-  if (message.role === "assistant") {
-    return message.content.replace(/```apt-status\b[\s\S]*?```/gi, "").trim();
-  }
-  return stripTaskCompletionProtocol(message.content);
-}
 
 type PermissionRequest = {
   requestId: string;
@@ -670,6 +653,7 @@ function AgentSessionsView({
   const [stoppingSession, setStoppingSession] = useState(false);
   const [launcherOpen, setLauncherOpen] = useState(false);
   const [transcript, setTranscript] = useState<TranscriptMessage[]>([]);
+  const [liveShowActivity, setLiveShowActivity] = useState(false);
   const [fullTranscriptOpen, setFullTranscriptOpen] = useState(false);
   const [fullTranscript, setFullTranscript] = useState<TranscriptMessage[]>([]);
   const [fullTranscriptLoading, setFullTranscriptLoading] = useState(false);
@@ -677,6 +661,7 @@ function AgentSessionsView({
   const [fullTranscriptQuery, setFullTranscriptQuery] = useState("");
   const [fullTranscriptTypeFilter, setFullTranscriptTypeFilter] = useState<"all" | "messages" | "activity">("all");
   const [copiedTranscript, setCopiedTranscript] = useState(false);
+  const liveShowActivityRef = useRef(false);
   const fullTranscriptOpenRef = useRef(false);
   const fullTranscriptListRef = useRef<HTMLDivElement | null>(null);
   const [messageDraft, setMessageDraft] = useState("");
@@ -791,6 +776,10 @@ function AgentSessionsView({
   );
 
   useEffect(() => {
+    liveShowActivityRef.current = liveShowActivity;
+  }, [liveShowActivity]);
+
+  useEffect(() => {
     fullTranscriptOpenRef.current = fullTranscriptOpen;
   }, [fullTranscriptOpen]);
 
@@ -830,6 +819,8 @@ function AgentSessionsView({
   }, [activeProvider]);
 
   useEffect(() => {
+    setLiveShowActivity(false);
+    liveShowActivityRef.current = false;
     setFullTranscriptOpen(false);
     setFullTranscript([]);
     setFullTranscriptError("");
@@ -841,7 +832,7 @@ function AgentSessionsView({
       setTranscript([]);
       return;
     }
-    void loadTranscript(selectedSession.id);
+    void loadTranscript(selectedSession.id, false);
   }, [selectedSession?.id]);
 
   useEffect(() => {
@@ -929,13 +920,26 @@ function AgentSessionsView({
     }
   }
 
-  async function loadTranscript(sessionId: string) {
+  async function loadTranscript(sessionId: string, includeActivity = liveShowActivityRef.current) {
     try {
-      const loaded = await invoke<TranscriptMessage[]>("get_session_transcript", { sessionId });
-      setTranscript(loaded);
+      const loaded = includeActivity
+        ? await invoke<TranscriptMessage[]>("get_session_transcript", {
+          sessionId,
+          full: true,
+        })
+        : await invoke<TranscriptMessage[]>("get_session_transcript", { sessionId });
+      setTranscript(includeActivity ? loaded.slice(-100) : loaded);
     } catch (reason) {
       setLoadError(reason instanceof Error ? reason.message : String(reason));
     }
+  }
+
+  function toggleLiveActivity() {
+    if (!selectedSession) return;
+    const next = !liveShowActivity;
+    setLiveShowActivity(next);
+    liveShowActivityRef.current = next;
+    void loadTranscript(selectedSession.id, next);
   }
 
   async function loadFullTranscript(sessionId: string, showLoading = true) {
@@ -1243,16 +1247,53 @@ function AgentSessionsView({
           </form>}
           <div className="detail-metrics"><div><span>Current step</span><strong>{selectedSession.step}</strong></div><div><span>Elapsed</span><strong>{formatLocalTimestamp(selectedSession.elapsed)}</strong></div><div><span>Context tokens</span><strong>{selectedSession.tokens}</strong></div><div><span>Context window</span><strong>{formatContextWindow(selectedSession)}</strong></div><div><span>Session</span><strong className="mono" title={selectedSession.externalSessionId ?? selectedSession.id}>{selectedSession.externalSessionId || selectedSession.id}</strong></div></div>
 
-          <div className="transcript-heading"><div><h3>Live transcript</h3><span className="live-caption"><span /> Updates every few seconds</span></div><button className="text-button" type="button" onClick={openFullTranscript}>Open full transcript <span>↗</span></button></div>
+          <div className="transcript-heading">
+            <div><h3>Live transcript</h3><span className="live-caption"><span /> Updates every few seconds</span></div>
+            <div className="transcript-heading-actions">
+              <button
+                className={`secondary-button transcript-activity-toggle ${liveShowActivity ? "active" : ""}`}
+                type="button"
+                aria-pressed={liveShowActivity}
+                onClick={toggleLiveActivity}
+              >
+                {liveShowActivity ? "Hide activity" : "Show activity"}
+              </button>
+              <button className="text-button" type="button" onClick={openFullTranscript}>Open full transcript <span>↗</span></button>
+            </div>
+          </div>
           <div className="transcript" style={{ "--transcript-font-size": `${transcriptFontSize}px` } as CSSProperties}>
             {visibleTranscript.length === 0 && <div className="transcript-line active-line"><time>{formatLocalTimestamp(selectedSession.elapsed)}</time><div><span className="transcript-label agent-label">{selectedSession.provider.toUpperCase()}</span><p>{selectedSession.lastEvent || "No transcript events have been recorded."}</p><span className="typing-indicator"><i /><i /><i /> {selectedSession.status === "running" ? "Working" : "Idle"}</span></div></div>}
             {visibleTranscript.map((message, index) => (
-              <div className={`transcript-line ${index === 0 ? "active-line" : ""}`} key={`${message.timestamp}-${index}`}>
+              <div
+                className={`transcript-line ${message.role === "activity" ? "transcript-activity-line" : message.role === "user" ? "transcript-user-line" : "transcript-assistant-line"} ${index === 0 ? "active-line" : ""}`}
+                key={`${message.timestamp}-${message.eventType ?? message.role}-${index}`}
+              >
                 <time>{formatLocalTimestamp(message.timestamp)}</time>
                 <div>
-                  <span className={`transcript-label ${message.role === "user" ? "user-label" : "agent-label"}`}>{message.role === "user" ? "YOU" : selectedSession.provider.toUpperCase()}</span>
-                  <p>{message.content}</p>
-                  {index === 0 && selectedSession.status === "running" && <span className="typing-indicator"><i /><i /><i /> Working</span>}
+                  <span className={`transcript-label ${message.role === "user" ? "user-label" : "agent-label"}`}>
+                    {message.role === "activity"
+                      ? message.eventType?.replace(/_/g, " ").toUpperCase() ?? "AGENT ACTIVITY"
+                      : message.role === "user" ? "YOU" : selectedSession.provider.toUpperCase()}
+                  </span>
+                  {message.role === "activity" ? (
+                    <>
+                      <p>{message.content}</p>
+                      {message.status && (
+                        <span className={`activity-status activity-status-${message.status.toLowerCase()}`}>
+                          {message.status.replace(/_/g, " ")}
+                        </span>
+                      )}
+                      {message.details && (
+                        <details className="activity-details">
+                          <summary>Show details</summary>
+                          <pre>{message.details}</pre>
+                        </details>
+                      )}
+                    </>
+                  ) : (
+                    <TranscriptMessageBody content={message.content} role={message.role} collapsible />
+                  )}
+                  {index === 0 && message.role !== "activity" && selectedSession.status === "running" && <span className="typing-indicator"><i /><i /><i /> Working</span>}
                 </div>
               </div>
             ))}
@@ -1419,7 +1460,7 @@ function AgentSessionsView({
               )}
               {filteredFullTranscriptByType.map((message, index) => (
                 <div
-                  className={`transcript-line ${message.role === "activity" ? "transcript-activity-line" : ""} ${index === 0 ? "active-line" : ""}`}
+                  className={`transcript-line ${message.role === "activity" ? "transcript-activity-line" : message.role === "user" ? "transcript-user-line" : "transcript-assistant-line"} ${index === 0 ? "active-line" : ""}`}
                   key={`full-${message.timestamp}-${message.eventType ?? message.role}-${index}`}
                 >
                   <time>{formatLocalTimestamp(message.timestamp)}</time>
@@ -1429,17 +1470,23 @@ function AgentSessionsView({
                         ? message.eventType?.replace(/_/g, " ").toUpperCase() ?? "AGENT ACTIVITY"
                         : message.role === "user" ? "YOU" : selectedSession.provider.toUpperCase()}
                     </span>
-                    <p>{message.content}</p>
-                    {message.role === "activity" && message.status && (
-                      <span className={`activity-status activity-status-${message.status.toLowerCase()}`}>
-                        {message.status.replace(/_/g, " ")}
-                      </span>
-                    )}
-                    {message.role === "activity" && message.details && (
-                      <details className="activity-details">
-                        <summary>Show details</summary>
-                        <pre>{message.details}</pre>
-                      </details>
+                    {message.role === "activity" ? (
+                      <>
+                        <p>{message.content}</p>
+                        {message.status && (
+                          <span className={`activity-status activity-status-${message.status.toLowerCase()}`}>
+                            {message.status.replace(/_/g, " ")}
+                          </span>
+                        )}
+                        {message.details && (
+                          <details className="activity-details">
+                            <summary>Show details</summary>
+                            <pre>{message.details}</pre>
+                          </details>
+                        )}
+                      </>
+                    ) : (
+                      <TranscriptMessageBody content={message.content} role={message.role} collapsible={false} />
                     )}
                     {index === 0 && message.role !== "activity" && selectedSession.status === "running" && (
                       <span className="typing-indicator"><i /><i /><i /> Working</span>
