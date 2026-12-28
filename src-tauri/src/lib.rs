@@ -1668,6 +1668,18 @@ fn save_settings(input: SettingsInput, database: State<'_, Database>) -> Result<
     load_settings(database)
 }
 
+fn platform_notification_sound() -> Option<&'static str> {
+    if cfg!(target_os = "linux") {
+        Some("bell")
+    } else if cfg!(target_os = "macos") {
+        Some("NSUserNotificationDefaultSoundName")
+    } else if cfg!(target_os = "windows") {
+        Some("Default")
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 fn send_system_notification(
     category: String,
@@ -1718,9 +1730,8 @@ fn send_system_notification(
     drop(connection);
 
     let mut notification = app.notification().builder().title(title).body(body);
-    #[cfg(target_os = "linux")]
-    {
-        notification = notification.sound("bell");
+    if let Some(sound) = platform_notification_sound() {
+        notification = notification.sound(sound);
     }
     notification = notification
         .extra("category", &category)
@@ -4491,6 +4502,19 @@ mod tests {
             !read_notification_setting(&connection, "task_completion_notifications_enabled")
                 .expect("task completion")
         );
+    }
+
+    #[test]
+    fn default_notification_sound_is_configured_for_desktop_platform() {
+        #[cfg(target_os = "linux")]
+        assert_eq!(platform_notification_sound(), Some("bell"));
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            platform_notification_sound(),
+            Some("NSUserNotificationDefaultSoundName")
+        );
+        #[cfg(target_os = "windows")]
+        assert_eq!(platform_notification_sound(), Some("Default"));
     }
 
     #[test]
