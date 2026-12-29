@@ -9,14 +9,14 @@ import { OpenTaskInVSCodeButton } from "./OpenTaskInVSCodeButton";
 import { SlashCommand, SlashCommandMenu, useSlashCommandAutocomplete } from "../SlashCommandMenu";
 import "@xterm/xterm/css/xterm.css";
 
-type ProjectReference = {
+export type ProjectReference = {
   id: string;
   name: string;
 };
 
-type AgentProvider = "copilot" | "claudeCode" | "antigravity";
+export type AgentProvider = "copilot" | "claudeCode" | "antigravity";
 
-type AgentProviderSettings = {
+export type AgentProviderSettings = {
   copilotEnabled: boolean;
   claudeCodeEnabled: boolean;
   antigravityEnabled?: boolean;
@@ -39,13 +39,14 @@ type ProjectTask = {
   workspaceLocked: boolean;
   status: "backlog" | "in_progress" | "done";
   loopEnabled: boolean;
-  origin: "user" | "agent";
+  origin: "user" | "agent" | "schedule";
   sessionId: string | null;
   worktreePath: string | null;
   createdAt: string;
   updatedAt: string;
   archived: boolean;
   reviewPending: boolean;
+  scheduledTaskId?: string | null;
   attachmentPaths: string[];
 };
 
@@ -138,14 +139,14 @@ const COPILOT_MODEL_IDS = new Set<string>(
   COPILOT_MODEL_GROUPS.flatMap(({ models }) => models.map(({ id }) => id)),
 );
 const ANTHROPIC_MODEL_GROUPS = COPILOT_MODEL_GROUPS.filter(({ provider }) => provider === "Anthropic");
-const ANTHROPIC_MODEL_IDS = new Set<string>(
+export const ANTHROPIC_MODEL_IDS = new Set<string>(
   ANTHROPIC_MODEL_GROUPS.flatMap(({ models }) => models.map(({ id }) => id)),
 );
 const ANTIGRAVITY_MODEL_IDS = new Set<string>(
   ANTIGRAVITY_MODEL_GROUPS.flatMap(({ models }) => models.map(({ id }) => id)),
 );
 
-const TASK_PROVIDER_META: Record<
+export const TASK_PROVIDER_META: Record<
   AgentProvider,
   {
     title: string;
@@ -197,7 +198,7 @@ const TASK_PROVIDER_META: Record<
   },
 };
 
-function isProviderEnabled(provider: AgentProvider, providerSettings: AgentProviderSettings): boolean {
+export function isProviderEnabled(provider: AgentProvider, providerSettings: AgentProviderSettings): boolean {
   switch (provider) {
     case "copilot":
       return providerSettings.copilotEnabled;
@@ -375,7 +376,7 @@ export function ProjectTasksTab({
   const [confirmDeleteId, setConfirmDeleteId] = useState("");
   const [startingTaskId, setStartingTaskId] = useState("");
   const [importingJira, setImportingJira] = useState(false);
-  const initialTaskSelectionApplied = useRef(false);
+  const lastAppliedInitialTaskId = useRef("");
 
   const loadTasks = useCallback(async () => {
     setError("");
@@ -408,10 +409,10 @@ export function ProjectTasksTab({
   }, [loadTasks]);
 
   useEffect(() => {
-    if (initialTaskSelectionApplied.current || !initialTaskId) return;
+    if (!initialTaskId || lastAppliedInitialTaskId.current === initialTaskId) return;
     const task = tasks.find((item) => item.id === initialTaskId);
     if (!task) return;
-    initialTaskSelectionApplied.current = true;
+    lastAppliedInitialTaskId.current = initialTaskId;
     setArchivedView(task.archived);
     setSelectedTaskId(task.id);
   }, [initialTaskId, tasks]);
@@ -695,7 +696,7 @@ type ProjectTaskInput = {
   sourceKey?: string;
 };
 
-function TaskSettingHelp({ label, text }: { label: string; text: string }) {
+export function TaskSettingHelp({ label, text }: { label: string; text: string }) {
   const tooltipId = useId();
   const helpRef = useRef<HTMLSpanElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -1242,6 +1243,7 @@ function ProjectTaskDetail({
             {task.reviewPending && <span className="project-task-review-badge">Ready for review</span>}
             {task.archived && <span className="project-task-archived-badge">Archived</span>}
             {task.origin === "agent" && <span className="project-task-origin">Agent proposal</span>}
+            {task.origin === "schedule" && <span className="project-task-origin">Scheduled</span>}
             {task.status === "backlog" && (
               <span className={`project-task-loop-badge ${task.loopEnabled ? "enabled" : ""}`}>
                 {task.loopEnabled ? "In project loop" : "Loop off"}

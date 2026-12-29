@@ -22,8 +22,8 @@ use tauri::{AppHandle, Emitter, State};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-const MAX_TASK_TITLE: usize = 200;
-const MAX_TASK_DESCRIPTION: usize = 20_000;
+pub(crate) const MAX_TASK_TITLE: usize = 200;
+pub(crate) const MAX_TASK_DESCRIPTION: usize = 20_000;
 const MAX_TERMINALS_PER_PROJECT: usize = 8;
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 const MAX_UNTRACKED_FILE_BYTES: u64 = 512 * 1024;
@@ -67,6 +67,7 @@ pub(crate) struct ProjectTask {
     review_pending: bool,
     source_url: Option<String>,
     source_key: Option<String>,
+    scheduled_task_id: Option<String>,
     attachment_paths: Vec<String>,
 }
 
@@ -444,6 +445,12 @@ pub(crate) fn initialize_schema(connection: &Connection) -> rusqlite::Result<()>
                 })
         })
         .and_then(|_| {
+            connection.execute("ALTER TABLE project_tasks ADD COLUMN scheduled_task_id TEXT", [])
+                .or_else(|error| {
+                    if error.to_string().contains("duplicate column name: scheduled_task_id") { Ok(0) } else { Err(error) }
+                })
+        })
+        .and_then(|_| {
             connection.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_project_tasks_source ON project_tasks(project_id, source_key) WHERE source_key IS NOT NULL",
                 [],
@@ -488,7 +495,7 @@ fn project_path(database: &Database, project_id: &str) -> Result<PathBuf, String
     Ok(canonical_path)
 }
 
-fn ensure_project_exists(connection: &Connection, project_id: &str) -> Result<(), String> {
+pub(crate) fn ensure_project_exists(connection: &Connection, project_id: &str) -> Result<(), String> {
     let exists = connection
         .query_row("SELECT 1 FROM projects WHERE id = ?1", [project_id], |_| {
             Ok(())
@@ -528,6 +535,7 @@ fn task_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectTask> {
         workspace_locked: row.get::<_, i64>(20)? != 0,
         source_url: row.get(21)?,
         source_key: row.get(22)?,
+        scheduled_task_id: row.get(23)?,
         attachment_paths: Vec::new(),
     })
 }
@@ -559,7 +567,7 @@ pub(crate) fn project_task_attachment_paths(
         .map_err(|error| format!("Unable to read task attachments: {error}"))
 }
 
-fn replace_task_attachment_paths(
+pub(crate) fn replace_task_attachment_paths(
     connection: &Connection,
     task_id: &str,
     paths: &[String],
@@ -604,7 +612,7 @@ fn list_tasks(connection: &Connection, project_id: &str) -> Result<Vec<ProjectTa
                       WHERE s.id = project_tasks.session_id AND s.status = 'completed'
                         AND s.current_step = 'Task ready for review'
                     ) THEN 1 ELSE 0 END,
-                    use_worktree, workspace_locked, source_url, source_key
+                    use_worktree, workspace_locked, source_url, source_key, scheduled_task_id
              FROM project_tasks
              WHERE project_id = ?1
              ORDER BY CASE status WHEN 'backlog' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END,
@@ -644,7 +652,7 @@ fn task_by_id(connection: &Connection, task_id: &str) -> rusqlite::Result<Projec
                   WHERE s.id = project_tasks.session_id AND s.status = 'completed'
                     AND s.current_step = 'Task ready for review'
                 ) THEN 1 ELSE 0 END,
-                use_worktree, workspace_locked, source_url, source_key
+                use_worktree, workspace_locked, source_url, source_key, scheduled_task_id
          FROM project_tasks WHERE id = ?1",
         [task_id],
         task_from_row,
@@ -766,7 +774,7 @@ pub(crate) fn create_project_task(
         .map_err(|error| format!("Unable to read the new project task: {error}"))
 }
 
-fn validate_task_provider(provider: &str) -> Result<&str, String> {
+pub(crate) fn validate_task_provider(provider: &str) -> Result<&str, String> {
     match provider {
         "copilot" | "claudeCode" | "antigravity" => Ok(provider),
         _ => Err(
@@ -776,14 +784,14 @@ fn validate_task_provider(provider: &str) -> Result<&str, String> {
     }
 }
 
-fn validate_task_mode(mode: &str) -> Result<&str, String> {
+pub(crate) fn validate_task_mode(mode: &str) -> Result<&str, String> {
     match mode {
         "acceptEdits" | "auto" => Ok(mode),
         _ => Err("Choose Accept edits or Auto for the task mode.".to_owned()),
     }
 }
 
-fn validate_task_model(model: &str) -> Result<&str, String> {
+pub(crate) fn validate_task_model(model: &str) -> Result<&str, String> {
     let model = model.trim();
     if model.is_empty() || model.len() > 120 || model.starts_with('-') {
         return Err("Choose Auto or enter a valid model ID (up to 120 characters).".to_owned());
@@ -791,7 +799,7 @@ fn validate_task_model(model: &str) -> Result<&str, String> {
     Ok(model)
 }
 
-fn validate_task_step_budget(step_budget: i64) -> Result<(), String> {
+pub(crate) fn validate_task_step_budget(step_budget: i64) -> Result<(), String> {
     if step_budget < 1 {
         return Err("The task step budget must be at least 1.".to_owned());
     }
@@ -876,27 +884,42 @@ pub(crate) fn set_project_task_status(
     task_id: String,
     status: String,
     database: State<'_, Database>,
+    app: AppHandle,
 ) -> Result<(), String> {
     if !matches!(status.as_str(), "backlog" | "in_progress" | "done") {
         return Err("Choose a supported task status.".to_owned());
     }
-    let connection = database
-        .0
-        .lock()
-        .map_err(|_| "Project database is unavailable.".to_owned())?;
-    let changed = connection
-        .execute(
-            "UPDATE project_tasks
-             SET status = ?1, updated_at = CURRENT_TIMESTAMP
-             WHERE id = ?2 AND project_id = ?3",
-            params![status, task_id, project_id],
-        )
-        .map_err(|error| format!("Unable to update project task: {error}"))?;
-    if changed == 1 {
-        Ok(())
-    } else {
-        Err("The task was not found in this project.".to_owned())
+    let synced = {
+        let connection = database
+            .0
+            .lock()
+            .map_err(|_| "Project database is unavailable.".to_owned())?;
+        let changed = connection
+            .execute(
+                "UPDATE project_tasks
+                 SET status = ?1, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?2 AND project_id = ?3",
+                params![status, task_id, project_id],
+            )
+            .map_err(|error| format!("Unable to update project task: {error}"))?;
+        if changed != 1 {
+            return Err("The task was not found in this project.".to_owned());
+        }
+        if status == "done" {
+            crate::scheduler::sync_run_for_task(
+                &connection,
+                &task_id,
+                "completed",
+                "Task marked done.",
+            )?
+        } else {
+            None
+        }
+    };
+    if let Some((proj_id, sched_id)) = synced {
+        crate::scheduler::emit_scheduled_tasks_updated(&app, &proj_id, Some(&sched_id));
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1285,7 +1308,7 @@ pub(crate) fn delete_project_task(
     }
 }
 
-fn new_id(prefix: &str) -> String {
+pub(crate) fn new_id(prefix: &str) -> String {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

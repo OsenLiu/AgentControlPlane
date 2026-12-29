@@ -26,6 +26,7 @@ mod acp;
 mod github_issue;
 mod jira;
 mod project_features;
+mod scheduler;
 
 use acp::{
     AcpProvider, permission_outcome, send_acp_message, send_acp_session_message,
@@ -172,7 +173,7 @@ struct Project {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentSession {
-    id: String,
+    pub(crate) id: String,
     project_id: String,
     task_id: Option<String>,
     worktree_path: Option<String>,
@@ -1792,6 +1793,7 @@ fn disconnect_project(connection: &Connection, project_id: &str) -> Result<(), S
     if updated == 0 {
         return Err("Project was not found.".to_owned());
     }
+    scheduler::pause_schedules_for_project(connection, project_id)?;
     Ok(())
 }
 
@@ -2264,6 +2266,7 @@ pub(crate) fn handle_project_task_turn(
             Option<(String, bool)>,
             Option<(String, String, String)>,
             Option<TaskResultNotificationEvent>,
+            Option<(String, String)>,
         ),
         String,
     > {
@@ -2312,6 +2315,7 @@ pub(crate) fn handle_project_task_turn(
             }
 
             let mut schedule_loop = false;
+            let mut scheduled_run_updated = None;
             let task_requires_review =
                 task.is_some_and(|(task_loop_enabled, _, _, auto_approve)| {
                     !auto_approve && !(looping && task_loop_enabled)
@@ -2331,10 +2335,32 @@ pub(crate) fn handle_project_task_turn(
                 match report.state.as_str() {
                     "complete" if report.gate_passed == Some(true) => {
                         finish_project_task_session(&connection, session_id, true)?;
+                        let summary = if report.note.is_empty() {
+                            "Task completed."
+                        } else {
+                            report.note.as_str()
+                        };
+                        scheduled_run_updated = scheduler::sync_run_for_session(
+                            &connection,
+                            session_id,
+                            "completed",
+                            summary,
+                        )?;
                         schedule_loop = looping && task_loop_enabled;
                     }
                     "blocked" => {
                         finish_project_task_session(&connection, session_id, false)?;
+                        let reason = if report.note.is_empty() {
+                            "The agent could not complete the task."
+                        } else {
+                            report.note.as_str()
+                        };
+                        scheduled_run_updated = scheduler::sync_run_for_session(
+                            &connection,
+                            session_id,
+                            "failed",
+                            reason,
+                        )?;
                     }
                     _ => {}
                 }
@@ -2410,11 +2436,15 @@ pub(crate) fn handle_project_task_turn(
                 schedule_loop.then_some((project_id, looping)),
                 status_update,
                 task_result_event,
+                scheduled_run_updated,
             ))
         })();
 
     match result {
-        Ok((schedule, status_update, task_result_event)) => {
+        Ok((schedule, status_update, task_result_event, scheduled_run_updated)) => {
+            if let Some((proj_id, sched_id)) = scheduled_run_updated {
+                scheduler::emit_scheduled_tasks_updated(app, &proj_id, Some(&sched_id));
+            }
             let mut status_updated = true;
             if let Some((status, reason, detail)) = status_update {
                 if let Err(error) =
@@ -2452,21 +2482,38 @@ pub(crate) fn fail_project_task(
     session_id: &str,
     app: &tauri::AppHandle,
 ) {
-    let result = (|| -> Result<Option<TaskResultNotificationEvent>, String> {
+    let result = (|| -> Result<(Option<TaskResultNotificationEvent>, Option<(String, String)>), String> {
         let connection = database
             .lock()
             .map_err(|_| "Project database is unavailable.".to_owned())?;
         let event = task_result_notification_event(&connection, session_id, false)?;
+        let reason = connection
+            .query_row(
+                "SELECT status_reason FROM agent_sessions WHERE id = ?1",
+                [session_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "Agent session failed.".to_owned());
         finish_project_task_session(&connection, session_id, false)?;
-        Ok(event)
+        let scheduled_updated =
+            scheduler::sync_run_for_session(&connection, session_id, "failed", &reason)?;
+        Ok((event, scheduled_updated))
     })();
     match result {
-        Ok(Some(event)) => {
-            if let Err(error) = emit_task_result_notification(app, event) {
-                let _ = app.emit("project-loop-error", error);
+        Ok((event, scheduled_updated)) => {
+            if let Some((proj_id, sched_id)) = scheduled_updated {
+                scheduler::emit_scheduled_tasks_updated(app, &proj_id, Some(&sched_id));
+            }
+            if let Some(event) = event {
+                if let Err(error) = emit_task_result_notification(app, event) {
+                    let _ = app.emit("project-loop-error", error);
+                }
             }
         }
-        Ok(None) => {}
         Err(error) => {
             let _ = app.emit("project-loop-error", error);
         }
@@ -3023,7 +3070,7 @@ fn provider_label(provider: &str) -> &'static str {
     }
 }
 
-fn ensure_agent_provider_enabled(database: &Database, provider: &str) -> Result<(), String> {
+pub(crate) fn ensure_agent_provider_enabled(database: &Database, provider: &str) -> Result<(), String> {
     let settings_provider = match provider {
         "copilot" => "copilot",
         "claudeCode" => "claude_code",
@@ -3096,7 +3143,7 @@ fn check_claude_cli() -> Result<(), String> {
     Ok(())
 }
 
-fn start_claude_code_session_blocking(
+pub(crate) fn start_claude_code_session_blocking(
     project_id: Option<String>,
     mut task: String,
     resume_session_id: Option<String>,
@@ -4081,6 +4128,7 @@ fn initialize_schema(connection: &Connection) -> rusqlite::Result<()> {
             }
         })?;
     project_features::initialize_schema(connection)?;
+    scheduler::initialize_schema(connection)?;
     Ok(())
 }
 
@@ -4100,8 +4148,18 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            app.manage(open_database(app.handle())?);
-            app.manage(SessionProcesses(Arc::new(Mutex::new(HashMap::new()))));
+            let database = open_database(app.handle())?;
+            let processes = SessionProcesses(Arc::new(Mutex::new(HashMap::new())));
+            let scheduler_handle = scheduler::SchedulerHandle::default();
+            scheduler::start_background_scheduler(
+                scheduler_handle.clone(),
+                database.clone(),
+                SessionProcesses(processes.0.clone()),
+                app.handle().clone(),
+            );
+            app.manage(database);
+            app.manage(processes);
+            app.manage(scheduler_handle);
             app.manage(SessionSlashCommands(Arc::new(Mutex::new(HashMap::new()))));
             app.manage(ProviderSlashCommands(Arc::new(Mutex::new(HashMap::new()))));
             app.manage(TerminalManager::default());
@@ -4140,6 +4198,14 @@ pub fn run() {
             set_project_task_loop_enabled,
             link_project_task_session,
             delete_project_task,
+            scheduler::list_scheduled_tasks,
+            scheduler::create_scheduled_task,
+            scheduler::update_scheduled_task,
+            scheduler::set_scheduled_task_enabled,
+            scheduler::delete_scheduled_task,
+            scheduler::run_scheduled_task_now,
+            scheduler::list_scheduled_task_runs,
+            scheduler::preview_schedule_runs,
             get_project_diff,
             list_project_git_refs,
             get_project_ref_diff,
@@ -4155,8 +4221,13 @@ pub fn run() {
             save_settings,
             send_system_notification
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Agent Control Plane");
+        .build(tauri::generate_context!())
+        .expect("error while building Agent Control Plane")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                app_handle.state::<scheduler::SchedulerHandle>().shutdown();
+            }
+        });
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ import {
   ProjectTasksTab,
   ProjectTerminalsTab,
 } from "./project/ProjectFeatureTabs";
+import { ProjectSchedulesTab, ScheduledTask } from "./project/ProjectSchedulesTab";
 import {
   isActiveSessionStatus,
   LoadingSpinnerIcon,
@@ -331,6 +332,7 @@ const navItems = [
 
 const projectSections = [
   { id: "tasks", label: "Tasks" },
+  { id: "schedules", label: "Schedules" },
   { id: "diffs", label: "Diffs" },
   { id: "sessions", label: "Sessions" },
   { id: "terminals", label: "Terminals" },
@@ -2185,6 +2187,7 @@ function ProjectWorkspaceView({
   project,
   settings,
   transcriptFontSize,
+  initialSection,
   initialTaskId,
   initialSessionId,
   initialSessionArchived,
@@ -2194,13 +2197,17 @@ function ProjectWorkspaceView({
   project: Project;
   settings: Settings;
   transcriptFontSize: number;
+  initialSection?: ProjectSection;
   initialTaskId?: string;
   initialSessionId?: string;
   initialSessionArchived?: boolean;
   onProjectUpdated: (project: Project) => void;
   onTaskOutcomesRefresh: () => void;
 }) {
-  const [activeSection, setActiveSection] = useState<ProjectSection>(initialSessionId ? "sessions" : "tasks");
+  const [activeSection, setActiveSection] = useState<ProjectSection>(
+    initialSection ?? (initialSessionId ? "sessions" : "tasks"),
+  );
+  const [taskToOpen, setTaskToOpen] = useState(initialTaskId ?? "");
   const [sessionToOpen, setSessionToOpen] = useState(initialSessionId ?? "");
   const [savingAutomation, setSavingAutomation] = useState(false);
   const [openingEditor, setOpeningEditor] = useState(false);
@@ -2353,8 +2360,25 @@ function ProjectWorkspaceView({
                 ...taskProviderSettings,
                 jiraConfigured: settings.jiraTokenConfigured && settings.jiraEmail.trim().length > 0,
               }}
-              initialTaskId={initialTaskId}
+              initialTaskId={taskToOpen || undefined}
               onTaskUpdated={onTaskOutcomesRefresh}
+              onOpenSession={(sessionId) => {
+                setSessionToOpen(sessionId);
+                setActiveSection("sessions");
+              }}
+            />
+          )}
+          {activeSection === "schedules" && (
+            <ProjectSchedulesTab
+              project={project}
+              providerSettings={{
+                ...taskProviderSettings,
+                jiraConfigured: settings.jiraTokenConfigured && settings.jiraEmail.trim().length > 0,
+              }}
+              onOpenTask={(taskId) => {
+                setTaskToOpen(taskId);
+                setActiveSection("tasks");
+              }}
               onOpenSession={(sessionId) => {
                 setSessionToOpen(sessionId);
                 setActiveSection("sessions");
@@ -2381,6 +2405,7 @@ function App() {
   const [taskOutcomeSessionToOpen, setTaskOutcomeSessionToOpen] = useState("");
   const [taskToOpen, setTaskToOpen] = useState<{ projectId: string; taskId: string } | null>(null);
   const [projectSessionToOpen, setProjectSessionToOpen] = useState<{ projectId: string; sessionId: string; archived: boolean } | null>(null);
+  const [projectSectionToOpen, setProjectSectionToOpen] = useState<{ projectId: string; section: ProjectSection } | null>(null);
   const [showAddProject, setShowAddProject] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -2413,6 +2438,9 @@ function App() {
   const [readyBacklogLoading, setReadyBacklogLoading] = useState(true);
   const [readyBacklogError, setReadyBacklogError] = useState("");
   const [readyBacklogRefreshKey, setReadyBacklogRefreshKey] = useState(0);
+  const [dashboardSchedules, setDashboardSchedules] = useState<ScheduledTask[]>([]);
+  const [schedulesLoading, setSchedulesLoading] = useState(true);
+  const [schedulesRefreshKey, setSchedulesRefreshKey] = useState(0);
   const savedNotificationPreferencesRef = useRef({
     enabled: true,
     attention: true,
@@ -2752,6 +2780,53 @@ function App() {
   }, [activeNav, loadingProjects, projects, readyBacklogRefreshKey]);
 
   useEffect(() => {
+    if (loadingProjects || activeNav !== "Dashboard") return;
+    if (projects.length === 0) {
+      setDashboardSchedules([]);
+      setSchedulesLoading(false);
+      return;
+    }
+
+    let disposed = false;
+    setSchedulesLoading(true);
+    void invoke<ScheduledTask[]>("list_scheduled_tasks", { projectId: null })
+      .then((items) => {
+        if (!disposed) {
+          setDashboardSchedules(Array.isArray(items) ? items : []);
+        }
+      })
+      .catch(() => {
+        if (!disposed) {
+          setDashboardSchedules([]);
+        }
+      })
+      .finally(() => {
+        if (!disposed) setSchedulesLoading(false);
+      });
+
+    return () => {
+      disposed = true;
+    };
+  }, [activeNav, loadingProjects, projects, schedulesRefreshKey]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen("scheduled-tasks-updated", () => {
+      if (!disposed) {
+        setSchedulesRefreshKey((current) => current + 1);
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
     void refreshAttentionItems();
     let disposed = false;
     const unsubscribers: (() => void)[] = [];
@@ -2945,6 +3020,15 @@ function App() {
   function openProjectWorkspace(projectId: string) {
     setTaskToOpen(null);
     setProjectSessionToOpen(null);
+    setProjectSectionToOpen(null);
+    setSelectedProjectId(projectId);
+    setActiveNav("Project workspace");
+  }
+
+  function openProjectSchedules(projectId: string) {
+    setTaskToOpen(null);
+    setProjectSessionToOpen(null);
+    setProjectSectionToOpen({ projectId, section: "schedules" });
     setSelectedProjectId(projectId);
     setActiveNav("Project workspace");
   }
@@ -2952,6 +3036,7 @@ function App() {
   function openProjectSession(session: AgentSession) {
     if (!session.projectId) return;
     setTaskToOpen(null);
+    setProjectSectionToOpen(null);
     setProjectSessionToOpen({ projectId: session.projectId, sessionId: session.id, archived: session.archived });
     setSelectedProjectId(session.projectId);
     setActiveNav("Project workspace");
@@ -2960,6 +3045,7 @@ function App() {
   function openProjectTask(session: AgentSession) {
     if (!session.projectId || !session.taskId) return;
     setProjectSessionToOpen(null);
+    setProjectSectionToOpen(null);
     setTaskToOpen({ projectId: session.projectId, taskId: session.taskId });
     setSelectedProjectId(session.projectId);
     setActiveNav("Project workspace");
@@ -2970,6 +3056,11 @@ function App() {
   }
 
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
+  const activeSchedules = dashboardSchedules.filter((schedule) => schedule.enabled);
+  const upcomingSchedules = activeSchedules
+    .filter((schedule) => schedule.nextRunAt !== null)
+    .sort((a, b) => (a.nextRunAt ?? "").localeCompare(b.nextRunAt ?? ""))
+    .slice(0, 4);
   const urgentAttentionCount = attentionItems.filter((item) => item.priority === "High").length;
   const hasActiveActivity = activitySessions.some((session) => isActiveSessionStatus(session.status));
   const completedPipelineRuns = dashboardPipelineRuns
@@ -3085,10 +3176,11 @@ function App() {
           />
         ) : activeNav === "Project workspace" && selectedProject ? (
           <ProjectWorkspaceView
-            key={selectedProject.id}
+            key={`${selectedProject.id}:${projectSectionToOpen?.section ?? ""}`}
             project={selectedProject}
             settings={settings}
             transcriptFontSize={settings.transcriptFontSize}
+            initialSection={projectSectionToOpen?.projectId === selectedProject.id ? projectSectionToOpen.section : undefined}
             initialTaskId={taskToOpen?.projectId === selectedProject.id ? taskToOpen.taskId : undefined}
             initialSessionId={projectSessionToOpen?.projectId === selectedProject.id ? projectSessionToOpen.sessionId : undefined}
             initialSessionArchived={projectSessionToOpen?.projectId === selectedProject.id ? projectSessionToOpen.archived : undefined}
@@ -3218,6 +3310,42 @@ function App() {
                 <span className={`git-state ${project.gitState}`}><span /> {project.gitState === "clean" ? "Clean" : project.gitState === "dirty" ? "Changes" : "Not a Git repo"}</span>
                 <button className="row-action" aria-label={`Open ${project.name}`} onClick={() => openProjectWorkspace(project.id)}>→</button>
               </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="section-block dashboard-schedules-section" aria-label="Upcoming scheduled tasks">
+          <div className="section-header">
+            <div>
+              <h2>Scheduled tasks</h2>
+              <span className="section-caption">
+                {schedulesLoading && dashboardSchedules.length === 0
+                  ? "Checking active schedules…"
+                  : `${activeSchedules.length} active schedule${activeSchedules.length === 1 ? "" : "s"} across connected projects`}
+              </span>
+            </div>
+          </div>
+          <div className="inbox-card">
+            {schedulesLoading && dashboardSchedules.length === 0 ? (
+              <div className="empty-card">Loading scheduled tasks…</div>
+            ) : upcomingSchedules.length === 0 ? (
+              <div className="empty-card">
+                No upcoming scheduled runs. Open any project’s Schedules tab to automate recurring or one-time agent tasks.
+              </div>
+            ) : upcomingSchedules.map((schedule) => (
+              <button
+                className="inbox-item dashboard-schedule-item"
+                key={schedule.id}
+                type="button"
+                onClick={() => openProjectSchedules(schedule.projectId)}
+              >
+                <span className="inbox-icon task-turn" aria-hidden="true">◷</span>
+                <div>
+                  <strong title={schedule.title}>{schedule.title}</strong>
+                  <span>{schedule.projectName} · {schedule.scheduleSummary} · {providerLabel(schedule.provider)}</span>
+                </div>
+                <time>{schedule.nextRunAt ? formatLocalTimestamp(schedule.nextRunAt) : "Paused"}</time>
+              </button>
             ))}
           </div>
         </section>

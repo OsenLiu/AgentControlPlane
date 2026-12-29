@@ -13,6 +13,9 @@ in.
   agent sessions, and pipeline health from the dashboard.
 - **Task-based delegation** — organize project backlogs and give agents clear
   work to pick up.
+- **Scheduled tasks** — automate one-time, fixed-interval, or 5-field cron agent
+  tasks per project with next-run previews, overlap/misfire controls, run
+  history, and Dashboard summaries while the desktop app is open.
 - **Jira ticket import** — save your Jira email and API token in Settings, then
   draft a project task from a ticket URL with your default AI agent.
 - **GitHub issue import** — draft a reviewable project task from a GitHub or

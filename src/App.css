@@ -1037,3 +1037,86 @@ select.settings-input option { color: #dce4f8; background-color: #0d1528; }
 @media (prefers-reduced-motion: reduce) {
   .transcript-line > div .transcript-message-actions { transition: none; }
 }
+
+/* Scheduled Tasks */
+.project-schedules-feature { display: flex; flex-direction: column; gap: 16px; }
+.schedules-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px 18px; border: 1px solid #252f45; border-radius: 9px; background: #10182b; }
+.schedules-toolbar-copy { display: grid; gap: 6px; min-width: 0; }
+.schedules-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.schedules-title-row h2 { color: #e6ebf7; font-size: 16px; font-weight: 650; }
+.schedules-stats { display: inline-flex; align-items: center; padding: 3px 8px; border: 1px solid #35455c; border-radius: 999px; color: #b5c1d5; background: #182337; font-size: 10px; font-weight: 600; }
+.schedules-runtime-note { color: #8492aa; font-size: 10px; line-height: 1.5; }
+.schedules-empty-state { display: grid; justify-items: center; gap: 10px; padding: 42px 24px; border: 1px solid #252f45; border-radius: 9px; background: #10182b; text-align: center; }
+.schedules-empty-state h3 { color: #e2e8f5; font-size: 14px; }
+.schedules-empty-state p { max-width: 420px; color: #8b99b5; font-size: 11px; line-height: 1.55; }
+.schedules-list { display: grid; gap: 12px; }
+.schedule-card { display: grid; gap: 12px; padding: 16px 18px; border: 1px solid #252f45; border-radius: 9px; background: #10182b; }
+.schedule-card.paused { opacity: .84; }
+.schedule-card.history-selected { border-color: #7867df; box-shadow: inset 3px 0 #8a78f2; }
+.schedule-card-main { display: grid; grid-template-columns: auto minmax(0, 1.45fr) minmax(240px, 1fr); gap: 16px; align-items: start; }
+.schedule-toggle { margin-left: 0; margin-top: 2px; }
+.schedule-card-copy { display: grid; gap: 7px; min-width: 0; }
+.schedule-card-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.schedule-card-title-row h3 { margin: 0; color: #e6ebf7; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
+.schedule-state-pill { display: inline-flex; align-items: center; padding: 2px 8px; border: 1px solid #35455c; border-radius: 999px; font-size: 9px; font-weight: 650; }
+.schedule-state-pill.enabled { border-color: #315d50; color: #8be0b8; background: #17302c; }
+.schedule-state-pill.paused { border-color: #46536b; color: #9eacbf; background: #1c2538; }
+.schedule-card-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; color: #c7d1e4; font-size: 11px; }
+.schedule-card-summary strong { font-weight: 600; color: #d8e1f5; }
+.schedule-card-tz { color: #7987a3; font-size: 9px; font-family: "JetBrains Mono", monospace; }
+.schedule-card-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.schedule-tag { display: inline-flex; align-items: center; padding: 2px 7px; border: 1px solid #303d59; border-radius: 5px; color: #a7b5ce; background: #151f33; font-size: 9px; }
+.schedule-tag.accent { border-color: #4e4587; color: #c4b8ff; background: #211f3f; }
+.schedule-card-timing { display: grid; gap: 9px; padding-left: 14px; border-left: 1px solid #222d46; }
+.schedule-meta-label { display: block; color: #75839f; font-size: 9px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; }
+.schedule-meta-value { display: block; margin-top: 3px; color: #dce4f4; font-size: 11px; font-weight: 600; }
+.schedule-last-run-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 3px; }
+.schedule-last-run-row .schedule-meta-value { margin-top: 0; }
+.schedule-last-error { margin-top: 4px; color: #f0a2b1; font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
+.schedule-card-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; padding-top: 10px; border-top: 1px solid #1e2840; }
+.schedule-card-actions .project-feature-button.active { border-color: #7867df; color: #d5ccff; background: #26224e; }
+.schedule-run-badge { display: inline-flex; align-items: center; padding: 2px 8px; border: 1px solid #35455c; border-radius: 999px; font-size: 9px; font-weight: 650; }
+.schedule-run-badge.status-running { border-color: #4c64b0; color: #9dbfff; background: #1a2a4f; }
+.schedule-run-badge.status-completed { border-color: #315d50; color: #8be0b8; background: #17302c; }
+.schedule-run-badge.status-failed { border-color: #7a3c4f; color: #f39eab; background: #361d29; }
+.schedule-run-badge.status-skipped { border-color: #6b5730; color: #edcc83; background: #352b1d; }
+.schedule-trigger-badge { display: inline-flex; align-items: center; padding: 2px 7px; border: 1px solid #303d59; border-radius: 5px; color: #9fb0cd; background: #151f33; font-size: 9px; }
+.schedule-history-panel { display: grid; gap: 12px; padding: 16px 18px; border: 1px solid #334061; border-radius: 9px; background: #0e1628; }
+.schedule-history-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.schedule-history-header h3 { margin-top: 4px; color: #e6ebf7; font-size: 14px; }
+.schedule-history-header-actions { display: flex; gap: 7px; }
+.schedule-history-empty { color: #8492aa; font-size: 11px; padding: 8px 0; }
+.schedule-runs-list { display: grid; gap: 8px; }
+.schedule-run-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid #222e48; border-radius: 7px; background: #131d32; }
+.schedule-run-copy { display: grid; gap: 5px; min-width: 0; flex: 1; }
+.schedule-run-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.schedule-run-badges time { color: #8a98b5; font-size: 10px; font-family: "JetBrains Mono", monospace; }
+.schedule-run-reason { color: #b5c1d6; font-size: 10px; line-height: 1.45; overflow-wrap: anywhere; }
+.schedule-run-links { display: flex; flex-wrap: wrap; gap: 6px; }
+.schedule-dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow-y: auto; }
+.schedule-config-box { display: grid; gap: 12px; padding: 13px; border: 1px solid #2b3854; border-radius: 8px; background: #0d1526; }
+.schedule-kind-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.schedule-kind-option { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 6px 10px; border: 1px solid #2f3d5a; border-radius: 6px; color: #a8b6cf; background: #131d32; font-size: 11px; font-weight: 600; cursor: pointer; }
+.schedule-kind-option input { position: absolute; opacity: 0; pointer-events: none; }
+.schedule-kind-option.active { border-color: #7867df; color: #e7e3ff; background: #262250; }
+.schedule-kind-option:focus-within { outline: 2px solid #a99bff; outline-offset: 2px; }
+.schedule-interval-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.schedule-cron-section { display: grid; gap: 10px; }
+.schedule-cron-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.schedule-preset-btn { padding: 5px 9px; border: 1px solid #32415f; border-radius: 5px; color: #aebbd3; background: #141f35; font-size: 10px; }
+.schedule-preset-btn:hover { border-color: #5b6d96; color: #eef2ff; }
+.schedule-preset-btn.active { border-color: #7867df; color: #e2dbff; background: #272252; }
+.schedule-preset-btn:focus-visible { outline: 2px solid #a99bff; outline-offset: 2px; }
+.schedule-preview-box { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid #25334e; border-radius: 6px; background: #111b2f; }
+.schedule-preview-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.schedule-preview-header strong { color: #d5def2; font-size: 10px; letter-spacing: .5px; text-transform: uppercase; }
+.schedule-preview-header span { color: #7e8ca8; font-size: 9px; font-family: "JetBrains Mono", monospace; }
+.schedule-preview-status { color: #8c9ab8; font-size: 10px; }
+.schedule-preview-summary { color: #b7c6e4; font-size: 11px; font-weight: 600; }
+.schedule-preview-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; color: #cbd5ec; font-size: 10px; font-family: "JetBrains Mono", monospace; }
+.schedule-warning-note { padding: 8px 10px; border: 1px solid #6b5730; border-radius: 6px; color: #f0cf88; background: #2c2419; font-size: 10px; line-height: 1.45; }
+.dashboard-schedules-section { margin-top: 24px; }
+@media (max-width: 900px) {
+  .schedule-card-main { grid-template-columns: auto minmax(0, 1fr); }
+  .schedule-card-timing { grid-column: 1 / -1; padding-left: 0; padding-top: 10px; border-left: 0; border-top: 1px solid #222d46; }
+}

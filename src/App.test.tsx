@@ -81,6 +81,7 @@ beforeEach(() => {
     if (command === "load_settings") return settings;
     if (command === "send_system_notification") return undefined;
     if (command === "list_project_tasks") return [];
+    if (command === "list_scheduled_tasks") return [];
     if (command === "get_project_diff") return { branch: "main", changedFiles: [], diff: "", truncated: false };
     if (command === "list_project_terminals") return [];
     if (command === "get_project_pipelines") return {
@@ -198,6 +199,7 @@ describe("App", () => {
       if (command === "get_pending_session_permission") return null;
       if (command === "load_settings") return settings;
       if (command === "list_project_tasks") return [];
+    if (command === "list_scheduled_tasks") return [];
       if (command === "get_project_pipelines") return {
         repository: "owner/website",
         configured: true,
@@ -968,6 +970,7 @@ describe("App", () => {
       if (command === "load_settings") return settings;
       if (command === "save_settings") return { ...settings, githubAuthMethod: "cli" };
       if (command === "list_project_tasks") return [];
+    if (command === "list_scheduled_tasks") return [];
       if (command === "get_project_diff") return { branch: "main", changedFiles: [], diff: "", truncated: false };
       if (command === "list_project_terminals") return [];
       if (command === "get_project_pipelines") return {
@@ -1076,6 +1079,7 @@ describe("App", () => {
       if (command === "get_pending_session_permission") return null;
       if (command === "load_settings") return settings;
       if (command === "list_project_tasks") return [];
+    if (command === "list_scheduled_tasks") return [];
       if (command === "get_project_diff") return { branch: "feature/refresh", changedFiles: [], diff: "", truncated: false };
       if (command === "list_project_git_refs") return {
         currentBranch: "refs/heads/feature/refresh",
@@ -1467,6 +1471,7 @@ describe("App", () => {
       if (command === "get_pending_session_permission") return null;
       if (command === "load_settings") return settings;
       if (command === "list_project_tasks") return [];
+    if (command === "list_scheduled_tasks") return [];
       if (command === "set_project_automation") return { ...project, looping: true };
       if (command === "open_project_in_vscode") return undefined;
       if (command === "get_project_diff") return { branch: "main", changedFiles: [], diff: "", truncated: false };
@@ -1583,6 +1588,7 @@ describe("App", () => {
     let finishImport: ((value: unknown) => void) | undefined;
     invokeMock.mockImplementation(async (command) => {
       if (command === "list_project_tasks") return [];
+    if (command === "list_scheduled_tasks") return [];
       if (command === "import_github_issue") return new Promise((resolve) => { finishImport = resolve; });
       if (command === "create_project_task") return { id: "created" };
       throw new Error(`Unexpected command: ${command}`);
@@ -1618,6 +1624,7 @@ describe("App", () => {
   ])("preserves the task draft when GitHub import fails: %s", async (message) => {
     invokeMock.mockImplementation(async (command) => {
       if (command === "list_project_tasks") return [];
+    if (command === "list_scheduled_tasks") return [];
       if (command === "import_github_issue") throw new Error(message);
       throw new Error(`Unexpected command: ${command}`);
     });
@@ -2770,6 +2777,7 @@ describe("App", () => {
       if (command === "list_agent_sessions") return [];
       if (command === "get_provider_slash_commands") return providerCommands;
       if (command === "list_project_tasks") return [];
+    if (command === "list_scheduled_tasks") return [];
       if (command === "get_project_diff") return { files: [], summary: "", baseBranch: "main" };
       if (command === "list_project_git_refs") return [];
       if (command === "get_project_dependencies") return { manifests: [], errors: [] };
@@ -2977,5 +2985,62 @@ describe("App", () => {
       });
     });
     expect(screen.getByRole("button", { name: "Show activity" })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("shows active scheduled tasks on the dashboard and opens the project Schedules tab on click", async () => {
+    const project = {
+      id: "/work/website",
+      name: "website",
+      path: "/work/website",
+      branch: "main",
+      currentCommit: "abcdef0",
+      gitState: "clean" as const,
+      looping: false,
+      agentTaskCreation: false,
+    };
+    const scheduledTask = {
+      id: "sched-1",
+      projectId: project.id,
+      projectName: project.name,
+      title: "Nightly security scan",
+      description: "Check dependencies for vulnerabilities.",
+      provider: "claudeCode",
+      mode: "acceptEdits",
+      model: "auto",
+      stepBudget: 25,
+      autoApprove: false,
+      useWorktree: true,
+      enabled: true,
+      scheduleKind: "cron",
+      scheduleExpr: "0 2 * * *",
+      scheduleSummary: "Every day at 02:00",
+      timezone: "Local (UTC+08:00)",
+      overlapPolicy: "skip",
+      misfirePolicy: "skip",
+      nextRunAt: "2026-12-30T18:00:00Z",
+      lastRunAt: null,
+      lastStatus: null,
+      lastError: "",
+      createdAt: "2026-12-29T00:00:00Z",
+      updatedAt: "2026-12-29T00:00:00Z",
+      attachmentPaths: [],
+    };
+    const defaultImplementation = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "list_projects") return [project];
+      if (command === "list_scheduled_tasks") return [scheduledTask];
+      if (!defaultImplementation) throw new Error("Missing invoke mock implementation");
+      return defaultImplementation(command, args);
+    });
+
+    render(<App />);
+
+    expect(await screen.findByText("1 active schedule across connected projects")).toBeTruthy();
+    const upcomingBtn = await screen.findByRole("button", { name: /Nightly security scan/i });
+    fireEvent.click(upcomingBtn);
+
+    expect(await screen.findByRole("region", { name: "Scheduled tasks" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Schedules" })).toHaveAttribute("aria-current", "page");
+    expect(await screen.findByText("1 active · 0 paused")).toBeTruthy();
   });
 });
