@@ -1681,6 +1681,34 @@ fn platform_notification_sound() -> Option<&'static str> {
     }
 }
 
+fn test_notification_content() -> (&'static str, &'static str) {
+    (
+        "Test notification",
+        "This is a test notification from Agent Control Plane.",
+    )
+}
+
+fn build_platform_notification<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    title: &str,
+    body: &str,
+) -> tauri_plugin_notification::NotificationBuilder<R> {
+    let mut notification = app.notification().builder().title(title).body(body);
+    if let Some(sound) = platform_notification_sound() {
+        notification = notification.sound(sound);
+    }
+    notification
+}
+
+#[tauri::command]
+fn send_test_notification(app: tauri::AppHandle) -> Result<(), String> {
+    let (title, body) = test_notification_content();
+    build_platform_notification(&app, title, body)
+        .extra("category", "test")
+        .show()
+        .map_err(|error| format!("Unable to show test notification: {error}"))
+}
+
 #[tauri::command]
 fn send_system_notification(
     category: String,
@@ -1730,11 +1758,7 @@ fn send_system_notification(
     }
     drop(connection);
 
-    let mut notification = app.notification().builder().title(title).body(body);
-    if let Some(sound) = platform_notification_sound() {
-        notification = notification.sound(sound);
-    }
-    notification = notification
+    let mut notification = build_platform_notification(&app, title, body)
         .extra("category", &category)
         .extra("sessionId", &session_id);
     if let Some(request_id) = request_id {
@@ -4219,7 +4243,8 @@ pub fn run() {
             close_project_terminal,
             load_settings,
             save_settings,
-            send_system_notification
+            send_system_notification,
+            send_test_notification
         ])
         .build(tauri::generate_context!())
         .expect("error while building Agent Control Plane")
@@ -4586,6 +4611,16 @@ mod tests {
         );
         #[cfg(target_os = "windows")]
         assert_eq!(platform_notification_sound(), Some("Default"));
+    }
+
+    #[test]
+    fn test_notification_uses_generic_copy() {
+        let (title, body) = test_notification_content();
+        assert_eq!(title, "Test notification");
+        assert_eq!(
+            body,
+            "This is a test notification from Agent Control Plane."
+        );
     }
 
     #[test]

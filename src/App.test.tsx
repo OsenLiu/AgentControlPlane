@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
 import App, { getGreetingForLocalTime } from "./App";
 import { ProjectDiffsTab, ProjectTasksTab } from "./project/ProjectFeatureTabs";
 import { OpenTaskInVSCodeButton } from "./project/OpenTaskInVSCodeButton";
@@ -12,6 +13,8 @@ const testNotificationEvents = vi.hoisted(() => ({
     actionId: string;
     notification: { extra: Record<string, unknown> } | null;
   }) => void>,
+  windowShow: vi.fn(async () => undefined),
+  windowSetFocus: vi.fn(async () => undefined),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -34,7 +37,10 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ show: vi.fn(async () => undefined), setFocus: vi.fn(async () => undefined) }),
+  getCurrentWindow: () => ({
+    show: testNotificationEvents.windowShow,
+    setFocus: testNotificationEvents.windowSetFocus,
+  }),
 }));
 
 vi.mock("@tauri-apps/plugin-notification", () => ({
@@ -71,6 +77,10 @@ const settings = {
 
 beforeEach(() => {
   vi.mocked(open).mockReset();
+  vi.mocked(isPermissionGranted).mockReset().mockResolvedValue(true);
+  vi.mocked(requestPermission).mockReset().mockResolvedValue("granted");
+  testNotificationEvents.windowShow.mockReset().mockResolvedValue(undefined);
+  testNotificationEvents.windowSetFocus.mockReset().mockResolvedValue(undefined);
   testNotificationEvents.handlers.clear();
   testNotificationEvents.actionHandlers.length = 0;
   invokeMock.mockImplementation(async (command) => {
@@ -80,6 +90,7 @@ beforeEach(() => {
     if (command === "get_pending_session_permission") return null;
     if (command === "load_settings") return settings;
     if (command === "send_system_notification") return undefined;
+    if (command === "send_test_notification") return undefined;
     if (command === "list_project_tasks") return [];
     if (command === "list_scheduled_tasks") return [];
     if (command === "get_project_diff") return { branch: "main", changedFiles: [], diff: "", truncated: false };
@@ -741,6 +752,93 @@ describe("App", () => {
         taskCompletionNotificationsEnabled: true,
       }) },
     ));
+  });
+
+  it("sends a test notification from Settings even when toggles are turned off and unsaved", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const notificationsSection = screen.getByRole("heading", { name: "Notifications" }).closest("section");
+    if (!notificationsSection) throw new Error("Missing Notifications section");
+    fireEvent.click(within(notificationsSection).getByRole("checkbox", { name: "Enable notifications" }));
+
+    const testButton = within(notificationsSection).getByRole("button", { name: "Send test notification" });
+    expect((testButton as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(testButton);
+
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("send_test_notification"));
+    expect(invokeMock).not.toHaveBeenCalledWith("save_settings", expect.anything());
+    expect(await within(notificationsSection).findByText("Notification API ready")).toBeTruthy();
+    expect(within(notificationsSection).getByRole("status").textContent).toContain("Test notification sent to your operating system.");
+  });
+
+  it("requests OS notification permission before sending a test notification when not yet granted", async () => {
+    vi.mocked(isPermissionGranted).mockResolvedValueOnce(false);
+    vi.mocked(requestPermission).mockResolvedValueOnce("granted");
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const notificationsSection = screen.getByRole("heading", { name: "Notifications" }).closest("section");
+    if (!notificationsSection) throw new Error("Missing Notifications section");
+    fireEvent.click(within(notificationsSection).getByRole("button", { name: "Send test notification" }));
+
+    await waitFor(() => expect(requestPermission).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("send_test_notification"));
+    expect(await within(notificationsSection).findByText("Notification API ready")).toBeTruthy();
+  });
+
+  it("shows blocked status without claiming delivery when OS permission is denied for a test notification", async () => {
+    vi.mocked(isPermissionGranted).mockResolvedValueOnce(false);
+    vi.mocked(requestPermission).mockResolvedValueOnce("denied");
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const notificationsSection = screen.getByRole("heading", { name: "Notifications" }).closest("section");
+    if (!notificationsSection) throw new Error("Missing Notifications section");
+    fireEvent.click(within(notificationsSection).getByRole("button", { name: "Send test notification" }));
+
+    expect(await within(notificationsSection).findByText("Notifications blocked")).toBeTruthy();
+    expect(within(notificationsSection).getByRole("alert").textContent).toContain("did not grant notification permission");
+    expect(within(notificationsSection).queryByRole("status")).toBeNull();
+    expect(invokeMock).not.toHaveBeenCalledWith("send_test_notification");
+  });
+
+  it("shows blocked status and error when sending a test notification fails", async () => {
+    const defaultImplementation = invokeMock.getMockImplementation();
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "send_test_notification") {
+        throw new Error("Unable to show test notification: desktop daemon unavailable");
+      }
+      if (!defaultImplementation) throw new Error("Missing invoke mock implementation");
+      return defaultImplementation(command, args);
+    });
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const notificationsSection = screen.getByRole("heading", { name: "Notifications" }).closest("section");
+    if (!notificationsSection) throw new Error("Missing Notifications section");
+    fireEvent.click(within(notificationsSection).getByRole("button", { name: "Send test notification" }));
+
+    expect(await within(notificationsSection).findByText("Notifications blocked")).toBeTruthy();
+    expect(within(notificationsSection).getByRole("alert").textContent).toContain("desktop daemon unavailable");
+    expect(within(notificationsSection).queryByRole("status")).toBeNull();
+  });
+
+  it("focuses the window without navigating away when tapping a test notification", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    expect(await screen.findByRole("heading", { name: "Integrations" })).toBeTruthy();
+    await waitFor(() => expect(testNotificationEvents.actionHandlers.length).toBeGreaterThan(0));
+
+    await act(async () => {
+      testNotificationEvents.actionHandlers[0]({
+        actionId: "tap",
+        notification: { extra: { category: "test" } },
+      });
+    });
+
+    await waitFor(() => expect(testNotificationEvents.windowShow).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(testNotificationEvents.windowSetFocus).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("heading", { name: "Integrations" })).toBeTruthy();
   });
 
   it("notifies for a new actionable waiting state but not routine session updates", async () => {

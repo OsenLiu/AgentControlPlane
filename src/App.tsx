@@ -464,7 +464,10 @@ function SettingsView({
   saving,
   notificationStatus,
   notificationError,
+  testingNotification,
+  notificationTestFeedback,
   onCheckNotificationPermission,
+  onSendTestNotification,
 }: {
   settings: SettingsForm;
   setSettings: (settings: SettingsForm) => void;
@@ -472,7 +475,10 @@ function SettingsView({
   saving: boolean;
   notificationStatus: NotificationStatus;
   notificationError: string;
+  testingNotification: boolean;
+  notificationTestFeedback: string;
   onCheckNotificationPermission: () => void;
+  onSendTestNotification: () => void;
 }) {
   const updateTool = (key: "copilot" | "claudeCode" | "antigravity", field: keyof ToolSettings, value: boolean) => {
     setSettings({ ...settings, [key]: { ...settings[key], [field]: value } });
@@ -562,8 +568,19 @@ function SettingsView({
             <p>{notificationStatus === "blocked"
               ? "The permission check or notification request was blocked. Enable notifications for Agent Control Plane in Windows Settings > System > Notifications, macOS System Settings > Notifications, or your Linux desktop's notification settings."
               : "Delivery is controlled by the operating system and desktop environment; this app cannot confirm that a notification was displayed. If no notification appears, check your OS notification settings."}</p>
+            {notificationTestFeedback && <p className="notification-test-feedback" role="status">{notificationTestFeedback}</p>}
             {notificationError && <p role="alert">{notificationError}</p>}
-            {notificationStatus === "blocked" && <button className="text-button" type="button" onClick={onCheckNotificationPermission}>Check permission again</button>}
+            <div className="notification-os-actions">
+              <button
+                className="secondary-button notification-test-button"
+                type="button"
+                onClick={onSendTestNotification}
+                disabled={testingNotification}
+              >
+                {testingNotification ? "Sending…" : "Send test notification"}
+              </button>
+              {notificationStatus === "blocked" && <button className="text-button" type="button" onClick={onCheckNotificationPermission}>Check permission again</button>}
+            </div>
           </div>
         </div>
       </section>
@@ -2419,6 +2436,8 @@ function App() {
   const [notificationPromptOpen, setNotificationPromptOpen] = useState(false);
   const [notificationStatus, setNotificationStatus] = useState<NotificationStatus>("unknown");
   const [notificationError, setNotificationError] = useState("");
+  const [testingNotification, setTestingNotification] = useState(false);
+  const [notificationTestFeedback, setNotificationTestFeedback] = useState("");
   const [attentionItems, setAttentionItems] = useState<AttentionItem[]>([]);
   const [attentionLoading, setAttentionLoading] = useState(true);
   const [attentionError, setAttentionError] = useState("");
@@ -2451,6 +2470,7 @@ function App() {
   const notificationQueueRef = useRef<NotificationEvent[]>([]);
   const notificationPromptOpenRef = useRef(false);
   const notificationProcessingRef = useRef(false);
+  const testingNotificationRef = useRef(false);
   const taskResultSessionIdsRef = useRef(new Set<string>());
   const sessionStatusesRef = useRef(new Map<string, SessionStatus>());
   const hasSessionSnapshotRef = useRef(false);
@@ -2577,6 +2597,7 @@ function App() {
   }
 
   async function checkNotificationPermission() {
+    setNotificationTestFeedback("");
     try {
       const granted = await isPermissionGranted();
       setNotificationPermissionStatus(granted ? "available" : "blocked");
@@ -2584,6 +2605,35 @@ function App() {
     } catch (reason) {
       setNotificationPermissionStatus("blocked");
       setNotificationError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
+  async function sendTestNotification() {
+    if (testingNotificationRef.current) return;
+    testingNotificationRef.current = true;
+    setTestingNotification(true);
+    setNotificationError("");
+    setNotificationTestFeedback("");
+    try {
+      let permissionGranted = await isPermissionGranted();
+      if (!permissionGranted) {
+        permissionGranted = await requestPermission() === "granted";
+      }
+      if (!permissionGranted) {
+        setNotificationPermissionStatus("blocked");
+        setNotificationError("The operating system did not grant notification permission.");
+        return;
+      }
+      setNotificationPermissionStatus("available");
+      await invoke("send_test_notification");
+      setNotificationTestFeedback("Test notification sent to your operating system. If no notification appears, check your OS notification settings.");
+    } catch (reason) {
+      setNotificationPermissionStatus("blocked");
+      setNotificationError(reason instanceof Error ? reason.message : String(reason));
+      setNotificationTestFeedback("");
+    } finally {
+      testingNotificationRef.current = false;
+      setTestingNotification(false);
     }
   }
 
@@ -2882,10 +2932,18 @@ function App() {
       if (event.actionId !== "tap") return;
       const extra = event.notification?.extra;
       if (!extra) return;
+      const category = extra.category;
+      if (category === "test") {
+        void getCurrentWindow().show()
+          .then(() => getCurrentWindow().setFocus())
+          .catch((reason) => {
+            setNotificationError(reason instanceof Error ? reason.message : String(reason));
+          });
+        return;
+      }
       const sessionId = extra?.sessionId;
       if (typeof sessionId !== "string") return;
       const requestId = extra.requestId;
-      const category = extra.category;
       if (category !== "attention" && category !== "taskResult") return;
 
       if (category === "attention") {
@@ -3150,7 +3208,10 @@ function App() {
             saving={savingSettings}
             notificationStatus={notificationStatus}
             notificationError={notificationError}
+            testingNotification={testingNotification}
+            notificationTestFeedback={notificationTestFeedback}
             onCheckNotificationPermission={() => void checkNotificationPermission()}
+            onSendTestNotification={() => void sendTestNotification()}
           />
         ) : activeNav === "Agent sessions" ? (
           <AgentSessionsView settings={settings} transcriptFontSize={settings.transcriptFontSize} initialSessionId={sessionToOpen} />
