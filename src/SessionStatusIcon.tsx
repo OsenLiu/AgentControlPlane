@@ -48,15 +48,15 @@ export function LoadingSpinnerIcon({
     >
       <svg viewBox="0 0 16 16" fill="none" focusable="false">
         <circle className="status-icon-track" cx="8" cy="8" r="5.5" strokeWidth="1.6" />
-        <g className="status-icon-spin">
-          <path
-            className="status-icon-arc"
-            d="M8 2.5A5.5 5.5 0 0 1 13.5 8"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-          />
-          <circle className="status-icon-head" cx="13.5" cy="8" r="1.15" />
-        </g>
+      </svg>
+      <svg className="status-icon-layer status-icon-spin" viewBox="0 0 16 16" fill="none" focusable="false">
+        <path
+          className="status-icon-arc"
+          d="M8 2.5A5.5 5.5 0 0 1 13.5 8"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+        <circle className="status-icon-head" cx="13.5" cy="8" r="1.15" />
       </svg>
     </span>
   );
@@ -84,20 +84,6 @@ export function SessionStatusIcon({
         {status === "starting" && (
           <>
             <circle className="status-icon-track" cx="8" cy="8" r="5.5" strokeWidth="1.4" />
-            <g className="status-icon-spin-slow">
-              <path
-                className="status-icon-arc"
-                d="M8 2.5A5.5 5.5 0 0 1 12.76 5.25"
-                strokeWidth="1.7"
-                strokeLinecap="round"
-              />
-              <path
-                className="status-icon-arc status-icon-arc-secondary"
-                d="M8 13.5A5.5 5.5 0 0 1 3.24 10.75"
-                strokeWidth="1.7"
-                strokeLinecap="round"
-              />
-            </g>
             <circle className="status-icon-core status-icon-core-pulse" cx="8" cy="8" r="1.65" />
           </>
         )}
@@ -105,14 +91,6 @@ export function SessionStatusIcon({
         {status === "running" && (
           <>
             <circle className="status-icon-track" cx="8" cy="8" r="5.5" strokeWidth="1.45" />
-            <g className="status-icon-spin">
-              <path
-                className="status-icon-arc"
-                d="M8 2.5A5.5 5.5 0 1 1 3.24 10.75"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-              />
-            </g>
             <circle className="status-icon-core status-icon-core-pulse" cx="8" cy="8" r="1.75" />
           </>
         )}
@@ -214,6 +192,32 @@ export function SessionStatusIcon({
           </>
         )}
       </svg>
+      {status === "starting" && (
+        <svg className="status-icon-layer status-icon-spin-slow" viewBox="0 0 16 16" fill="none" focusable="false">
+          <path
+            className="status-icon-arc"
+            d="M8 2.5A5.5 5.5 0 0 1 12.76 5.25"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          />
+          <path
+            className="status-icon-arc status-icon-arc-secondary"
+            d="M8 13.5A5.5 5.5 0 0 1 3.24 10.75"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          />
+        </svg>
+      )}
+      {status === "running" && (
+        <svg className="status-icon-layer status-icon-spin" viewBox="0 0 16 16" fill="none" focusable="false">
+          <path
+            className="status-icon-arc"
+            d="M8 2.5A5.5 5.5 0 1 1 3.24 10.75"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+          />
+        </svg>
+      )}
     </span>
   );
 }

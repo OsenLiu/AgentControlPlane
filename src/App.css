@@ -110,8 +110,9 @@ h2 { color: #e8ecf8; font-size: 15px; letter-spacing: -.2px; }.section-caption {
 .status-icon-halo { stroke: currentColor; opacity: 0; transform-box: view-box; transform-origin: 8px 8px; }
 .status-icon-glyph { stroke: currentColor; }
 .status-icon-core { fill: currentColor; transform-box: view-box; transform-origin: 8px 8px; }
-.status-icon-spin { transform-box: view-box; transform-origin: 8px 8px; animation: status-icon-rotate .95s linear infinite; }
-.status-icon-spin-slow { transform-box: view-box; transform-origin: 8px 8px; animation: status-icon-rotate 1.3s linear infinite; }
+.status-icon-layer { position: absolute; inset: 0; pointer-events: none; }
+.status-icon-spin { transform-origin: center; animation: status-icon-rotate .95s linear infinite; }
+.status-icon-spin-slow { transform-origin: center; animation: status-icon-rotate 1.3s linear infinite; }
 .status-icon-core-pulse { animation: status-core-pulse 1.5s ease-in-out infinite; }
 .status-icon-waiting-ring { animation: status-waiting-ripple 2.1s ease-out infinite; }
 .status-icon-idle-breathe { animation: status-idle-breathe 3s ease-in-out infinite; }
@@ -144,7 +145,7 @@ h2 { color: #e8ecf8; font-size: 15px; letter-spacing: -.2px; }.section-caption {
 @keyframes avatar-starting-pulse { 0% { box-shadow: 0 0 0 0 #6cb5ff59; } 70%, 100% { box-shadow: 0 0 0 5px #6cb5ff00; } }
 @keyframes avatar-waiting-pulse { 0% { box-shadow: 0 0 0 0 #efb56f59; } 70%, 100% { box-shadow: 0 0 0 5px #efb56f00; } }
 @media (prefers-reduced-motion: reduce) {
-  .status-icon-spin, .status-icon-spin-slow, .status-icon-core-pulse, .status-icon-waiting-ring, .status-icon-idle-breathe,
+  .status-icon-core-pulse, .status-icon-waiting-ring, .status-icon-idle-breathe,
   .avatar-starting, .avatar-running, .avatar-waiting { animation: none; }
   .avatar-running { box-shadow: 0 0 0 2px #4bd39c2b; }
   .avatar-starting { box-shadow: 0 0 0 2px #6cb5ff2b; }
