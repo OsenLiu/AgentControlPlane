@@ -25,6 +25,7 @@ use std::os::windows::process::CommandExt;
 mod acp;
 mod github_issue;
 mod jira;
+mod macos_notifications;
 mod project_features;
 mod scheduler;
 
@@ -1693,6 +1694,10 @@ fn build_platform_notification<R: tauri::Runtime>(
     title: &str,
     body: &str,
 ) -> tauri_plugin_notification::NotificationBuilder<R> {
+    macos_notifications::configure_notification_application(
+        &app.config().identifier,
+        app.config().product_name.as_deref(),
+    );
     let mut notification = app.notification().builder().title(title).body(body);
     if let Some(sound) = platform_notification_sound() {
         notification = notification.sound(sound);

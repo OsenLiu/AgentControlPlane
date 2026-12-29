@@ -26,6 +26,7 @@ dependencies = [
  "chrono",
  "keyring",
  "libc",
+ "mac-notification-sys",
  "portable-pty",
  "reqwest 0.12.28",
  "rusqlite",
